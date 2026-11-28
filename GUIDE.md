@@ -12,6 +12,8 @@ Open the browser to work in the node graph. Select **Code** to open the text edi
 
 If **Run** reports a missing connection, such as “Image needs a connection,” the affected input turns red. A red outline briefly expands around the input, and a rectangular wave spreads from the socket across the graph. Connect a compatible output to that input and run the graph again. With reduced motion enabled, the red highlight appears without the animations.
 
+With multiple Outputs, use **Layer order** to choose where each image sits. Layer 1 is in front, Layer 2 sits directly behind it, and the highest numbered layer is at the back.
+
 Once an Output has an image source, **Run**, previews, and **Export Code** skip any other Output with no attached cables. An Output with a loose cable still requires an image.
 
 ## Variables in the node graph
@@ -59,19 +61,23 @@ Connect an **Image** to colorize it. Shadows use the left side of the ramp, high
 
 ## Feedback and effect passes in the node graph
 
-Add **Previous Frame** under **Sources** to read the last live output. Connect it through **Scale** and **Opacity** to an **Output** for a feedback trail. Layer a second Output with your live source over it to feed new material into the trail. Select **Run** and watch the live output. **Echo** makes time-shifted copies of its own input with progressively lower opacity.
+Add **Previous Frame** under **Sources** to read the composited live output from 1 to 8 rendered frames ago. **Frames Ago** defaults to 1. The source stays transparent until enough frames have been captured. Connect it through **Scale** and **Opacity** to an **Output** for a feedback trail. Layer a second Output with your live source over it to feed new material into the trail. Select **Run** and watch the live output. **Echo** makes time-shifted copies of its own input with progressively lower opacity.
 
-Use **Bake Effects** between two passes of an effect such as **Barrel**. It bakes the first pass per tile, so the second pass has its own image to sample. **Crop** sets a rectangle inside the input image. Its X and Y are the center of the crop. Negative width or height mirrors that axis.
+Connect two **Barrel** nodes to warp each tile twice. The node graph adds a pass when effects would overwrite one another or the shader would run them out of graph order. Compatible effects share a pass. Add **Bake Effects** to force an intermediate image per tile, or **Render Layer** to combine the incoming tiles into one image. **Crop** sets a rectangle inside the input image. Its X and Y are the center of the crop. Negative width or height mirrors that axis.
 
 ## Sequencing and trimming video in the node graph
 
-Use **Video Trim** to set the clip's begin and end fractions or its begin and duration. Connect a **Waveform** or **Number Pattern** to **Scrub** to scan through the current trim. **Fit Playback** can fill the input event or span a given number of cycles once the clip duration is available. For a beat-synced sequence, use **Split** or **Alternate** on the Video source.
+In **Video Trim → Range**, enter the percentage to remove from the start and from the end. For example, 10% from the start and 20% from the end keeps the section from 10% to 80%. Focus or drag either field to preview its boundary frame. Connected Begin and End signals use positions from 0 to 1 measured from the start of the clip. **Duration** mode uses a begin position and a duration fraction.
+
+Connect a **Waveform** or **Number Pattern** to **Scrub** to scan through the current trim. **Fit Playback** can fill the input event or span a given number of cycles once the clip duration is available. For a beat-synced sequence, use **Split** or **Alternate** on the Video source.
 
 **Sequence** plays connected images in order. Use **Split Cycle** to fit them into one cycle, **Alternate Cycles** to give each image a cycle, or **Arrange** to enter a length for each image. Use **+** to add rows. For simultaneous layouts, connect **Index** to **Circle Layout** or to **Grid** in **Auto Layout** mode.
 
 ## Projection calibration
 
-Select **Projection** to show the calibration preview and **Open Output** to open the live output window. Drag a corner to move it individually. Hold **Shift** while dragging a corner to scale the entire projection proportionally around the opposite corner. Drag anywhere along an edge to move its two corners together. Use the arrow keys on a focused corner or edge for small adjustments, hold **Shift** with the arrow keys for larger steps, or press **Escape** to cancel a drag.
+Select **Projection** to show a floating preview of the selected node. It shows the current draft even with the inline preview collapsed. Clearing the selection keeps previewing the last selected node. **Open Output** opens the live composition in its own window.
+
+Drag a corner to move it individually. Hold **Shift** while dragging a corner to scale the entire projection proportionally around the opposite corner. Drag anywhere along an edge to move its two corners together. Use the arrow keys on a focused corner or edge for small adjustments, hold **Shift** with the arrow keys for larger steps, or press **Escape** to cancel a drag.
 
 | Control | Effect |
 | --- | --- |
@@ -334,6 +340,8 @@ $: s("mycomp").x(0.75).width(0.5).blend("multiply")
 $: s("prev").alpha(0.95)
 $: color("red").width(0.1).height(0.1)
 ```
+
+Use `s("prev:4")` to read the full output from four rendered frames ago. The offset range is 1 to 8 frames.
 
 `s("all")` snapshots the canvas at that point in the current frame — everything drawn before it is captured, so you can apply effects to it and then draw more on top:
 

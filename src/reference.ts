@@ -141,7 +141,7 @@ export function setupReference(container: HTMLElement) {
       nameEl.className = "ref-entry-name";
       nameEl.textContent = sig;
       const drop = entry.node ? { kind: entry.node } : referenceNode(entry.name, entry.aliases);
-      if (drop) {
+      if (drop && !definition(drop.kind).hidden) {
         attachNodeDrag(navLink, drop);
         attachNodeDrag(nameEl, drop);
       }

@@ -190,7 +190,7 @@ export class FrameRenderer {
 
     this.renderer.endFrame();
 
-    // Blit canvas → "prev" FBO for next-frame feedback
+    // Save the completed output for feedback on later frames.
     this.renderer.captureAll();
 
     // Recycle auto-modulator FBOs that went stale this frame (re-eval renumbering)

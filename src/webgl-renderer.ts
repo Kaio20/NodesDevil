@@ -1,4 +1,5 @@
 import { AUTO_PREFIX, type BlendMode, type Renderer, type TileParams, type TileSource } from './renderer-interface';
+import { normalizeFrameOffset } from './config';
 import { ladderStep } from './modulate-sizing';
 import { TextureCache } from './texture-cache';
 import { warn } from './warnings';
@@ -913,6 +914,9 @@ export class WebGLRenderer implements Renderer {
   private readonly texCache: TextureCache;
   private readonly maxTexUnits: number;
   private readonly fbos = new Map<string, FBOEntry>();
+  /** Oldest to newest. Grow on demand so one-frame feedback uses one snapshot. */
+  private readonly frameHistory: FBOEntry[] = [];
+  private frameHistoryDepth = 1;
   private readonly fieldPrograms = new Map<string, {
     program: WebGLProgram;
     samplers: (WebGLUniformLocation | null)[];
@@ -1095,6 +1099,8 @@ export class WebGLRenderer implements Renderer {
     // FBO handles are dead too; drop the map so getOrCreateFBO rebuilds them at the
     // current size on next use. (No deleteFramebuffer — the old context is gone.)
     this.fbos.clear();
+    this.frameHistory.length = 0;
+    this.frameHistoryDepth = 1;
     this.fieldPrograms.clear();
     this.fboFreePool.length = 0;
     this.currentFBO = null;
@@ -1161,6 +1167,9 @@ export class WebGLRenderer implements Renderer {
     // resizing textures nothing references.
     for (const entry of this.fboFreePool) this.deleteFBOEntry(entry);
     this.fboFreePool.length = 0;
+    for (const entry of this.frameHistory) this.deleteFBOEntry(entry);
+    this.frameHistory.length = 0;
+    this.frameHistoryDepth = 1;
   }
 
   beginFrame(): void {
@@ -1197,7 +1206,7 @@ export class WebGLRenderer implements Renderer {
     name: string | undefined, noun: string, without: string,
   ): { tex: WebGLTexture | null; uvScaleX: number; uvScaleY: number } {
     if (name === undefined) return { tex: null, uvScaleX: 1, uvScaleY: 1 };
-    const entry = this.fbos.get(name);
+    const entry = this.sampledFBO(name);
     if (!entry) {
       warn(`internal: ${noun} FBO "${name}" missing at draw time — tile drawn ${without}`);
     } else if (entry.fbo === this.currentFBO) {
@@ -1263,7 +1272,7 @@ export class WebGLRenderer implements Renderer {
     // bottom-left. Scale the sampled UV by view/tex so we read that region.
     let fboUVScaleX = 1, fboUVScaleY = 1;
     if (p.source.kind === 'pattern') {
-      const entry = this.fbos.get(p.source.name);
+      const entry = this.sampledFBO(p.source.name);
       if (!entry) return;
       // Sampling the FBO that is currently bound as the render target is a
       // GL feedback loop (undefined behaviour — typically zeroes the whole
@@ -1792,12 +1801,20 @@ export class WebGLRenderer implements Renderer {
 
   captureAll(): void {
     const { gl, w, h } = this;
-    const entry = this.getOrCreateFBO('prev');
+    const entry = this.frameHistory.length === this.frameHistoryDepth ? this.frameHistory.shift()! : this.createFBOEntry();
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, entry.fbo);
     gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    this.frameHistory.push(entry);
+  }
+
+  private sampledFBO(name: string): FBOEntry | undefined {
+    if (name !== 'prev' && !name.startsWith('prev:')) return this.fbos.get(name);
+    const framesAgo = name === 'prev' ? 1 : normalizeFrameOffset(name.slice(5));
+    this.frameHistoryDepth = Math.max(this.frameHistoryDepth, framesAgo);
+    return this.frameHistory.at(-framesAgo);
   }
 
   /** Present a completed offscreen layer for synchronous thumbnail capture. */
@@ -1892,6 +1909,7 @@ export class WebGLRenderer implements Renderer {
         }
       }
       for (const entry of this.fboFreePool) this.deleteFBOEntry(entry);
+      for (const entry of this.frameHistory) this.deleteFBOEntry(entry);
       for (const field of this.fieldPrograms.values()) gl.deleteProgram(field.program);
       gl.deleteProgram(this.program);
       gl.deleteVertexArray(this.vao);
@@ -1899,6 +1917,7 @@ export class WebGLRenderer implements Renderer {
       gl.deleteBuffer(this.opsUBO);
     }
     this.fbos.clear();
+    this.frameHistory.length = 0;
     this.fieldPrograms.clear();
     this.fboFreePool.length = 0;
     gl.getExtension('WEBGL_lose_context')?.loseContext();

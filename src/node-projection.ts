@@ -1,5 +1,7 @@
 import { bindNumberDrag } from "./node-number-input";
 import { phosphorIcon } from "./icons";
+import { isRenderable, type ValueType } from "./node-graph";
+import type { PreviewTarget } from "./node-runtime";
 
 type Point = { x: number; y: number };
 type Quad = [Point, Point, Point, Point];
@@ -61,10 +63,8 @@ export function quadTransform(quad: Quad, width: number, height: number): string
   ].join(",")})`;
 }
 
-function copyFrame(source: HTMLCanvasElement, target: HTMLCanvasElement, pixelWidth: number, pixelHeight: number) {
-  const scale = Math.min(1, pixelWidth / source.width, pixelHeight / source.height);
-  const width = Math.max(1, Math.round(source.width * scale));
-  const height = Math.max(1, Math.round(source.height * scale));
+function copyFrame(source: HTMLCanvasElement, target: HTMLCanvasElement) {
+  const { width, height } = source;
   if (target.width !== width || target.height !== height) {
     target.width = width;
     target.height = height;
@@ -99,6 +99,9 @@ export class NodeProjection {
   private panel = document.createElement("section");
   private stage = document.createElement("div");
   private preview = document.createElement("canvas");
+  private previewTitle = document.createElement("strong");
+  private previewStatus = document.createElement("span");
+  private target?: PreviewTarget;
   private previewGrid = createGrid(document);
   private message = document.createElement("span");
   private edges: HTMLButtonElement[] = [];
@@ -112,17 +115,15 @@ export class NodeProjection {
   private expanded = true;
   private width = loadWidth();
   private aspect = 16 / 9;
-  private previewSize = { width: 0, height: 0 };
 
   constructor(private changed: () => void) {
     this.panel.className = "nd-projection";
     this.panel.id = "nd-projection";
     this.panel.hidden = true;
-    this.panel.setAttribute("aria-label", "Projection calibration");
+    this.panel.setAttribute("aria-label", "Node preview and projection calibration");
     this.setWidth(this.width);
     const header = document.createElement("header");
-    const title = document.createElement("strong");
-    title.textContent = "Projection";
+    this.previewTitle.textContent = "Projection";
     const grid = document.createElement("button");
     grid.type = "button";
     grid.className = "nd-button nd-projection-grid-button";
@@ -160,8 +161,12 @@ export class NodeProjection {
       this.saveWidth();
     });
     this.stage.className = "nd-projection-stage";
+    this.preview.hidden = true;
+    this.preview.setAttribute("aria-label", "Selected node preview");
+    this.previewStatus.className = "nd-preview-status nd-projection-preview-status";
+    this.previewStatus.setAttribute("role", "status");
     this.previewGrid.hidden = true;
-    this.stage.append(this.preview, this.previewGrid);
+    this.stage.append(this.preview, this.previewGrid, this.previewStatus);
     for (const [index, name] of ["Top edge", "Right edge", "Bottom edge", "Left edge"].entries()) {
       const handle = this.addHandle("edge", name,
         event => this.dragEdge(event, index),
@@ -210,7 +215,7 @@ export class NodeProjection {
     });
     roundingLabel.append(roundingInput);
     controls.append(roundingLabel, grid, reset);
-    header.append(title, controls, close);
+    header.append(this.previewTitle, controls, close);
     this.message.className = "nd-projection-status";
     this.message.setAttribute("role", "status");
     this.panel.append(header, this.stage, this.message, resize);
@@ -289,19 +294,40 @@ export class NodeProjection {
     this.changed();
   }
 
-  present(source: HTMLCanvasElement) {
+  presentOutput(source: HTMLCanvasElement) {
     const output = this.outputWindow;
-    if (this.outputCanvas && output && !output.document.hidden) copyFrame(source, this.outputCanvas, source.width, source.height);
-    if (!this.panel.hidden && !document.hidden) {
-      const aspect = source.width / source.height;
-      if (aspect !== this.aspect) {
-        this.aspect = aspect;
-        this.panel.style.setProperty("--nd-projection-aspect", String(aspect));
-        this.layout();
-      }
-      const { width, height } = this.previewSize;
-      if (width && height) copyFrame(source, this.preview, width * devicePixelRatio, height * devicePixelRatio);
+    if (this.outputCanvas && output && !output.document.hidden) copyFrame(source, this.outputCanvas);
+  }
+
+  get previewVisible() { return !this.panel.hidden && !document.hidden; }
+
+  selectedPreview(node: { id: string; label: string; type?: ValueType } | undefined, aspect: number): PreviewTarget | undefined {
+    if (aspect !== this.aspect) {
+      this.aspect = aspect;
+      this.panel.style.setProperty("--nd-projection-aspect", String(aspect));
+      this.layout();
     }
+    const title = node?.label ?? "Projection";
+    if (this.previewTitle.textContent !== title) this.previewTitle.textContent = title;
+    if (!node?.type) {
+      this.target = undefined;
+      this.preview.hidden = true;
+      this.stage.removeAttribute("data-type");
+      const message = node ? "This node has no preview." : "Select one node to preview.";
+      if (this.previewStatus.textContent !== message) this.previewStatus.textContent = message;
+      return;
+    }
+    const { id, type } = node;
+    if (this.target?.id !== id || this.stage.dataset.type !== type) {
+      this.stage.dataset.type = type;
+      const canvas = isRenderable(type) || type === "number" || type === "boolean" || type === "color" ? this.preview : undefined;
+      this.preview.hidden = true;
+      this.preview.width = type === "color" ? 1 : 200;
+      this.preview.height = type === "color" ? 1 : isRenderable(type) ? 112 : 36;
+      this.previewStatus.textContent = "Loading…";
+      this.target = { id, element: this.stage, status: this.previewStatus, canvas, samples: [] };
+    }
+    return this.target;
   }
 
   private addHandle(kind: "edge" | "corner", name: string, drag: (event: PointerEvent) => void, nudge: (dx: number, dy: number) => void) {
@@ -445,7 +471,6 @@ export class NodeProjection {
 
   private layout() {
     const rect = this.stage.getBoundingClientRect();
-    this.previewSize = { width: rect.width, height: rect.height };
     if (rect.width > 0 && rect.height > 0) this.layoutSurface(this.preview, this.previewGrid, rect.width, rect.height);
     this.quad.forEach(({ x, y }, index) => {
       this.corners[index].style.left = `${x * 100}%`;

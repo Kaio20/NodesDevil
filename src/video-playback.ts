@@ -215,6 +215,7 @@ function updateVideoPlayback(
   const loopStart = beginVal * dur;
   const loopEnd = endVal * dur;
   const loopLen = computeLoopLen(loopStart, loopEnd, dur);
+  const fixedFrame = speed === 0 && loopLen === 0;
 
   // Detect event boundary.
   // In sync/rolling mode, eventBegin is always 0, so isNewEvent only fires on the first
@@ -312,7 +313,8 @@ function updateVideoPlayback(
   }
 
   const distOffset = (synced || rolling) ? st.syncDistOffset : 0;
-  const expected = computeExpectedTime({
+  // The exact duration can fall just past the final decodable frame.
+  const expected = fixedFrame && loopStart === dur ? Math.max(0, dur - 0.001) : computeExpectedTime({
     currentCycle, eventBegin, cps: cps || CYCLES_PER_SECOND,
     speed, loopStart, loopEnd, duration: dur, syncOffset, distOffset, elapsedSec: playlistElapsed,
   });
@@ -337,7 +339,7 @@ function updateVideoPlayback(
   // queried cycle — so playback is deterministic (no decode-paced drift) and an
   // offscreen grab gets the right frame. Off in normal use.
   const stepSeek = typeof window !== "undefined" && (window as any).__pdStepSeek;
-  const rateIsNative = !stepSeek && effectiveRate > 0 && isNativeRate(effectiveRate);
+  const rateIsNative = !stepSeek && !fixedFrame && effectiveRate > 0 && isNativeRate(effectiveRate);
 
   if (rateIsNative) {
     // Native playback at the effective rate (which may differ from nominal speed
@@ -386,7 +388,7 @@ function updateVideoPlayback(
     // decode and render black. Gating on `!el.seeking` lets each seek finish (the tile
     // renders) and the buffer fill, after which seeks become instant buffer reads.
     if (!el.paused) el.pause();
-    if (!el.seeking && Math.abs(el.currentTime - expected) > 0.01) {
+    if (!el.seeking && Math.abs(el.currentTime - expected) > (fixedFrame ? 0.0001 : 0.01)) {
       st.lastSeekReason = "nonnative";
       el.currentTime = expected;
       if (onSeek) onSeek("nonnative");

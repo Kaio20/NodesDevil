@@ -13,6 +13,8 @@ import { createMetrics } from "./frame-metrics";
 import { createVideoPoolManager } from "./video-pool-manager";
 import { color } from "./color-pattern";
 import { screen } from "./screen-pattern";
+import { makeNode } from "./node-graph";
+import { registerLiveGraph } from "./node-runtime";
 import {
   initRegistry, resetRegistry, collectScreens, getNamedScreenIndices,
 } from "./pattern-registry";
@@ -123,6 +125,22 @@ describe("render pipeline (meta-effect)", () => {
       expect(r).toBeGreaterThan(180);
       expect(r).toBeLessThan(230);
     });
+  });
+
+  it("renders two connected brightness nodes as two passes without a Bake Effects node", () => {
+    const nodes = [
+      makeNode("screen", 0, 0, { pattern: "#808080" }),
+      makeNode("brightness", 0, 0, { value: 0.3 }),
+      makeNode("brightness", 0, 0, { value: 0.3 }),
+      makeNode("output", 0, 0),
+    ];
+    registerLiveGraph({ nodes, variables: [], edges: nodes.slice(1).map((node, i) =>
+      ({ from: nodes[i].id, to: node.id, input: "image" })) });
+    renderOnce((canvas, renderer) => {
+      expect(readPixel(canvas, 50, 50)[0]).toBeGreaterThan(240);
+      expect(renderer.getAutoFBOStats().count).toBe(1);
+    });
+    expect(flushWarnings()).toEqual([]);
   });
 
   it("chaining: two render() boundaries stack three brightness passes", () => {

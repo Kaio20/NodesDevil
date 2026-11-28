@@ -95,6 +95,14 @@ describe("encodeUrlState / decodeUrlState", () => {
     expect((decoded.media[0] as any).thumbnail).toBe(ENTRY_WITH_REMOTE_THUMB.thumbnail);
   });
 
+  it("preserves original URLs and filenames after a media source moves", () => {
+    const video = { ...SAMPLE_MEDIA[0], originalUrl: "https://youtu.be/clip" };
+    const image = { ...SAMPLE_MEDIA[1], originalFileName: "source image.png" };
+    const decoded = decodeUrlState(encodeUrlState(SAMPLE_CODE, [video, image]))!;
+    expect(decoded.media[0].originalUrl).toBe(video.originalUrl);
+    expect(decoded.media[1].originalFileName).toBe(image.originalFileName);
+  });
+
   it("strips transient fields: uploading, uploadProgress, error, downloading", () => {
     const encoded = encodeUrlState(SAMPLE_CODE, [ENTRY_WITH_THUMB]);
     const decoded = decodeUrlState(encoded)!;

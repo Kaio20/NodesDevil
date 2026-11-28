@@ -1,8 +1,19 @@
 import { getAllEntries } from "./media-registry";
 import { attachNodeDrag } from "./node-sidebar-drag";
 import { resolveUrl } from "./server-config";
-import { getTexturePacks, importTextureFolder, useCatalogTexture } from "./texture-library";
+import { getTexturePacks, importTextureFolder, useCatalogTexture, type CatalogTexture } from "./texture-library";
 import { insertName, makeThumbCell } from "./thumbs";
+
+export function makeCatalogTextureCell(texture: CatalogTexture) {
+  const preview = texture.thumbnail ? texture : { ...texture, thumbnail: resolveUrl(texture.url) };
+  const cell = makeThumbCell(preview, () => insertName(useCatalogTexture(texture).name), { label: texture.label, lazy: true });
+  attachCatalogTextureDrag(cell, texture);
+  return cell;
+}
+
+export function attachCatalogTextureDrag(element: HTMLElement, texture: CatalogTexture) {
+  attachNodeDrag(element, { kind: "texture" }, () => ({ kind: "texture", data: { media: useCatalogTexture(texture).id } }));
+}
 
 export function makeTextureCatalog(onChange: () => void, showToast: (message: string) => void) {
   const controls = document.createElement("div");
@@ -32,7 +43,7 @@ export function makeTextureCatalog(onChange: () => void, showToast: (message: st
     addFolder.disabled = true;
     try {
       showOptions(await importTextureFolder(folder.files));
-      selectPack();
+      onChange();
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Could not import this folder");
     } finally {
@@ -42,41 +53,24 @@ export function makeTextureCatalog(onChange: () => void, showToast: (message: st
   });
   controls.append(source, addFolder, folder);
 
-  const grid = document.createElement("div");
-  grid.className = "thumbs-grid texture-grid";
-  grid.style.display = "none";
   let activated = false;
 
-  function selectPack() {
-    const pack = getTexturePacks().find(item => item.id === source.value);
-    grid.style.display = pack ? "" : "none";
-    grid.replaceChildren();
-    for (const texture of pack?.textures ?? []) {
-      const preview = texture.thumbnail ? texture : { ...texture, thumbnail: resolveUrl(texture.url) };
-      const cell = makeThumbCell(preview, () => insertName(useCatalogTexture(texture).name), { label: texture.label, lazy: true });
-      attachNodeDrag(cell, { kind: "texture" }, () => ({ kind: "texture", data: { media: useCatalogTexture(texture).id } }));
-      grid.append(cell);
-    }
-    grid.scrollTop = 0;
-    onChange();
-  }
-
-  source.addEventListener("change", selectPack);
+  source.addEventListener("change", onChange);
   return {
-    controls, grid,
-    browsing: () => source.value !== "",
+    controls,
+    selectedPack: () => getTexturePacks().find(item => item.id === source.value),
     activate() {
       if (activated) return;
       activated = true;
       if (!source.value && getAllEntries("textures").length === 0) {
         source.value = "particle-pack";
-        selectPack();
+        onChange();
       }
     },
     showLibrary() {
       if (!source.value) return;
       source.value = "";
-      selectPack();
+      onChange();
     },
   };
 }

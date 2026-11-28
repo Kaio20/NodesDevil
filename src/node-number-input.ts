@@ -18,6 +18,7 @@ export function bindNumberDrag(
   dragStep: number | undefined,
   commit: (value: number) => void,
   track: (...args: Parameters<typeof trackPointerDrag>) => void = trackPointerDrag,
+  preview?: (value?: number) => void,
 ) {
   input.dataset.tooltip = "Drag right or up to increase, left or down to decrease";
   input.addEventListener("dragstart", event => event.preventDefault());
@@ -50,13 +51,17 @@ export function bindNumberDrag(
       }
       const steps = Math.trunc(distance / pixelsPerStep);
       const value = Number((initial + steps * step).toPrecision(15));
-      if (Number.isFinite(value)) input.value = steps ? String(Math.max(min, Math.min(max, value))) : original;
+      if (Number.isFinite(value)) {
+        input.value = steps ? String(Math.max(min, Math.min(max, value))) : original;
+        if (Number.isFinite(input.valueAsNumber)) preview?.(input.valueAsNumber);
+      }
     }, end => {
       if (dragStartedAt === undefined) return;
       input.classList.remove("nd-number-dragging");
       if (input.hasPointerCapture(start.pointerId)) input.releasePointerCapture(start.pointerId);
       if (!end) input.value = original;
       else if (input.isConnected && input.value !== original) commit(input.valueAsNumber);
+      preview?.();
     });
   });
 }

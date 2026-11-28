@@ -1,9 +1,9 @@
 import {
   cableInput, cableType, definition, expressionInputType, fftBands, fontAxes, fontAxisFor, graphTempoRate, graphTimeUpdates, hasConnectedInput, inputType, inputsFor, insertNodeOnEdge, isCablePoint, isPixelOutput, isRenderable, isVariableSetter, keepCompatibleEdges, listInputCount, listInputId, makeNode, MAX_LIST_INPUTS, migrateTempo, MIN_GRAPH_ZOOM, modeFor, nodeKinds, outputsFor, outputType,
-  previewType, pruneRoutingNodes, rampInterpolation, rampStops, sequenceCyclesId, valueTypes, variableFor, VIDEO_TEST_CARD, withConvertedEdge, withEdge, type Graph, type GraphEdge, type GraphNode,
+  outputNodesInLayerOrder, previewType, pruneRoutingNodes, rampInterpolation, rampStops, sequenceCyclesId, valueTypes, variableFor, VIDEO_TEST_CARD, withConvertedEdge, withEdge, type Graph, type GraphEdge, type GraphNode,
   type Literal, type NodeDrop, type NodeMode, type ValueType,
 } from "./node-graph";
-import { NodeInputError, type PreviewTarget } from "./node-runtime";
+import { NodeInputError, type PreviewTarget, type TrimFramePreview } from "./node-runtime";
 import { setSidebarDropReceiver, type SidebarDropOptions } from "./node-sidebar-drag";
 import { getAllEntries, isTexture, mediaNodeDrop, type MediaEntry } from "./media-registry";
 import { onVideoMetadata, videoDuration } from "./node-video";
@@ -12,8 +12,11 @@ import { FONT_AXES } from "./font-list";
 import { referenceForNode, type RefEntry } from "./reference";
 import { setupNodeTooltip } from "./node-tooltip";
 import { bindNumberDrag, trackPointerDrag } from "./node-number-input";
+import { bindInputSelection } from "./node-input-selection";
+import { videoTrimTimeline, type VideoTrimInput } from "./node-video-trim-input";
 import { gradientField } from "./node-gradient-input";
 import { clampUnit, colorFromCss, colorHex, isColorValue } from "./color-value";
+import { MAX_FRAME_HISTORY, normalizeFrameOffset } from "./config";
 import { colorField } from "./node-color-input";
 import { colorPatternTokens } from "./node-color-pattern";
 import { rgbInterpolations } from "./gradient";
@@ -290,6 +293,7 @@ export class NodeEditor {
   private past: Graph[] = [];
   private future: Graph[] = [];
   private selected = new Set<string>();
+  private lastSelectedNodeId?: string;
   private selectedEdge?: GraphEdge;
   private nodeZIndices = new Map<string, number>();
   private lastNodeZIndex = 0;
@@ -313,6 +317,7 @@ export class NodeEditor {
   private previews: PreviewTarget[] = [];
   private mediaPreview?: { content: Graph; graph: Graph };
   private choicePreview?: { graph: Graph; id: string; original?: PreviewTarget; alternate?: PreviewTarget };
+  private trimPreview?: { frame: TrimFramePreview; temporary?: PreviewTarget };
   private sourcePickers = new Map<string, ReturnType<typeof nodeChoiceField<string>>>();
   private videoRows = new Map<string, { input: string; picker: ReturnType<typeof nodeChoiceField<string>>; status: HTMLElement }[]>();
   private timeRateFields = new Set<HTMLInputElement>();
@@ -414,7 +419,16 @@ export class NodeEditor {
     const content = this.contentGraph(this.graph);
     return this.choicePreview?.graph ?? (this.mediaPreview?.content === content ? this.mediaPreview.graph : content);
   }
-  get previewNode() { return this.choicePreview?.id; }
+  get previewNode() { return this.trimPreview?.frame.id ?? this.choicePreview?.id; }
+  get previewTrimFrame() { return this.trimPreview?.frame; }
+
+  selectedPreview(graph: Graph) {
+    const id = this.selected.size ? this.singleSelectedNode?.id : this.lastSelectedNodeId;
+    const node = id && graph.nodes.find(item => item.id === id);
+    if (!node) return;
+    const label = node.kind === "variable" ? variableFor(graph, node)?.name ?? definition(node.kind).label : definition(node.kind).label;
+    return { id: node.id, label, type: isCablePoint(node) ? undefined : previewType(graph, node) };
+  }
 
   private contentGraph(graph: Graph) { return this.layoutSources.get(graph) ?? graph; }
 
@@ -422,7 +436,9 @@ export class NodeEditor {
     if (!this.visible || document.hidden) return [];
     const viewport = this.viewport.getBoundingClientRect();
     const { original, alternate } = this.choicePreview ?? {};
-    return this.previews.map(target => target === original && alternate ? alternate : target).filter(({ element }) => {
+    const temporary = this.trimPreview?.temporary;
+    const targets = temporary ? [...this.previews, temporary] : this.previews;
+    return targets.map(target => target === original && alternate ? alternate : target).filter(({ element }) => {
       const rect = element.getBoundingClientRect();
       return rect.bottom > viewport.top && rect.top < viewport.bottom && rect.right > viewport.left && rect.left < viewport.right;
     });
@@ -674,8 +690,9 @@ export class NodeEditor {
 
   private render(insertion?: CableInsertion) {
     this.clearChoicePreview();
+    this.clearTrimPreview();
     this.dismissTooltip();
-    const existing = new Map(this.previews.filter(target => !target.showRamp).map(target => [target.id, target]));
+    const existing = new Map(this.previews.filter(target => !target.showRamp && !target.sourceDuration).map(target => [target.id, target]));
     this.previews = [];
     this.world.replaceChildren();
     this.cards.clear();
@@ -687,6 +704,8 @@ export class NodeEditor {
     for (const id of this.selected) {
       if (!this.cards.has(id)) this.selected.delete(id);
     }
+    if (this.selected.size === 1) this.lastSelectedNodeId = this.selected.values().next().value;
+    else if (this.lastSelectedNodeId && !this.cards.has(this.lastSelectedNodeId)) this.lastSelectedNodeId = undefined;
     if (this.selectedEdge && !this.graph.edges.includes(this.selectedEdge)) this.selectedEdge = undefined;
     this.transform(false);
     if (insertion) this.spaceInsertedNode(insertion);
@@ -839,6 +858,25 @@ export class NodeEditor {
       body.append(rate);
     }
     const inputs = node.kind === "createVariable" ? [] : inputsFor(this.graph, node);
+    const trimMode = node.kind === "videoTrim" && (activeMode?.id === "range" || activeMode?.id === "duration") ? activeMode.id : undefined;
+    const trimLimit = trimMode === "duration" ? "duration" : "end";
+    const trimFields: Partial<Record<VideoTrimInput, HTMLInputElement>> = {};
+    const trimValue = (input: VideoTrimInput, source = node) => {
+      const literal = source.data[input];
+      return typeof literal === "number" && Number.isFinite(literal) ? clampUnit(literal)
+        : Number(inputs.find(socket => socket.id === input)?.default ?? 0);
+    };
+    const trimText = (value: number) => String(Number((trimMode === "range" ? value * 100 : value).toFixed(2)));
+    const timeline = trimMode && videoTrimTimeline(trimMode, trimValue("begin"), trimValue(trimLimit), {
+      begin: hasConnectedInput(this.graph, node.id, "begin"),
+      limit: hasConnectedInput(this.graph, node.id, trimLimit),
+    }, (input, value, commit, position) => {
+      const field = trimFields[input];
+      if (field) field.value = trimText(value);
+      if (commit) this.editLiteral(node.id, input, value, true);
+      if (position !== undefined) this.showTrimFrame(node.id, input === "begin" ? "begin" : "end", position);
+      else if (this.trimPreview?.frame.id === node.id) this.clearTrimPreview();
+    }, (start, move, finish) => this.track(start, move, finish));
     const colorPattern = node.kind === "color" && activeMode?.id === "pattern";
     let ramp: ReturnType<typeof gradientField> | undefined;
     if (node.kind === "colorRamp") {
@@ -878,9 +916,18 @@ export class NodeEditor {
         (outputType(this.graph, node) && socket.type) : socket.type;
       if (shownType) row.dataset.type = shownType;
       const connected = hasConnectedInput(this.graph, node.id, socket.id);
+      const trimInput = timeline && (socket.id === "begin" || socket.id === trimLimit) ? socket.id : undefined;
+      const trimBoundary = !connected && trimMode === "range" && trimInput !== "duration" ? trimInput : undefined;
+      const label = trimBoundary === "begin" ? "From Start (%)" : trimBoundary === "end" ? "End (%)" : socket.label;
       row.classList.toggle("nd-connected", connected);
       if (!connected && node.kind !== "variable" && !socket.optional && socket.default === undefined) row.classList.add("nd-required");
-      row.append(this.port(node, shownType, { input: socket.id }), element("span", "", socket.label));
+      row.append(this.port(node, shownType, { input: socket.id }), element("span", "", label));
+      if (trimMode && socket.id === "image" && connected) {
+        const status = element("span", "nd-video-status nd-trim-source-duration");
+        status.dataset.tooltip = "Source video duration";
+        row.append(status);
+        this.previews.push({ id: node.id, element: row, status, samples: [], sourceDuration: true });
+      }
       if (colorPattern && socket.id === "pattern") {
         body.append(row);
         continue;
@@ -912,39 +959,66 @@ export class NodeEditor {
       } else if (!connected && (socket.type === "number" || socket.type === "boolean" || socket.type === "text") &&
           (socket.optional || socket.default !== undefined)) {
         const input = element("input", "nd-field");
+        const frameOffset = node.kind === "previousFrame" && socket.id === "framesAgo";
         input.type = socket.type === "boolean" ? "checkbox" : socket.type === "number" ? "number" : "text";
-        input.step = "any";
+        input.step = frameOffset ? "1" : "any";
+        if (frameOffset) {
+          input.min = "1";
+          input.max = String(MAX_FRAME_HISTORY);
+        }
+        const unitValue = (value: number) => clampUnit(trimBoundary ? value / 100 : value);
         if (socket.unitInterval) {
           input.min = "0";
-          input.max = "1";
+          input.max = trimBoundary ? "100" : "1";
           input.addEventListener("change", () => {
             if (input.validity.rangeUnderflow || input.validity.rangeOverflow) {
-              input.value = String(clampUnit(input.valueAsNumber));
+              const max = Number(input.max);
+              input.value = String(Math.max(0, Math.min(max, input.valueAsNumber)));
             }
+            if (trimInput && Number.isFinite(input.valueAsNumber)) input.value = trimText(unitValue(input.valueAsNumber));
           });
         }
-        input.setAttribute("aria-label", socket.label);
+        input.setAttribute("aria-label", label);
         const literal = node.data[socket.id] ?? socket.default;
-        input.value = String(socket.unitInterval && typeof literal === "number" ? clampUnit(literal) : literal ?? "");
+        const position = frameOffset ? normalizeFrameOffset(literal)
+          : socket.unitInterval && typeof literal === "number" ? clampUnit(literal) : literal;
+        input.value = trimInput && typeof position === "number" ? trimText(position) : String(position ?? "");
+        if (trimInput) trimFields[trimInput] = input;
         if (socket.optional) input.placeholder = node.kind === "scale" ? "Uniform" : node.kind === "grid" ? "Auto" : "—";
         input.checked = literal === true;
+        if (input.type !== "checkbox") bindInputSelection(input);
         let editing = false;
-        input.addEventListener("blur", () => { editing = false; });
+        if (trimBoundary) input.addEventListener("focus", () => this.showTrimFrame(node.id, trimBoundary));
+        input.addEventListener("blur", () => {
+          editing = false;
+          if (frameOffset && Number.isFinite(input.valueAsNumber)) input.value = String(normalizeFrameOffset(input.valueAsNumber));
+          if (trimBoundary && !input.classList.contains("nd-number-dragging")) this.clearTrimPreview();
+        });
         input.addEventListener("input", () => {
           if (input.validity.badInput) return;
           const value = input.type === "checkbox" ? input.checked
             : socket.optional && input.value === "" ? undefined
             : input.type === "number" ? input.valueAsNumber : input.value;
           if (typeof value === "number" && !Number.isFinite(value)) return;
-          const normalized = socket.unitInterval && typeof value === "number" ? clampUnit(value) : value;
+          const normalized = typeof value !== "number" ? value
+            : frameOffset ? normalizeFrameOffset(value) : socket.unitInterval ? unitValue(value) : value;
           this.editLiteral(node.id, socket.id, normalized, !editing);
+          if (timeline && trimInput && typeof normalized === "number") timeline.update(trimInput, normalized);
           editing = true;
         });
         if (input.type === "number") {
-          bindNumberDrag(input, socket.dragStep, value => {
-            this.editLiteral(node.id, socket.id, value, true);
+          bindNumberDrag(input, trimBoundary ? 1 : socket.dragStep, value => {
+            this.editLiteral(node.id, socket.id, trimInput ? unitValue(value) : value, true);
             editing = false;
-          }, (start, move, finish) => this.track(start, move, finish));
+          }, (start, move, finish) => this.track(start, move, finish), timeline && trimInput ? value => {
+            const position = value === undefined ? trimValue(trimInput, this.graph.nodes.find(item => item.id === node.id)) : unitValue(value);
+            timeline.update(trimInput, position);
+            if (trimBoundary) {
+              if (value !== undefined) this.showTrimFrame(node.id, trimBoundary, position);
+              else if (document.activeElement === input) this.showTrimFrame(node.id, trimBoundary);
+              else if (this.trimPreview?.frame.id === node.id) this.clearTrimPreview();
+            }
+          } : undefined);
         }
         row.append(input);
       }
@@ -955,6 +1029,7 @@ export class NodeEditor {
         body.append(this.renderListControls(node));
       }
     }
+    if (timeline) body.append(timeline.field);
     if (colorPattern && inputs[0]?.type === "color") body.append(this.renderListControls(node));
     if (node.kind === "sequence") body.append(this.renderListControls(node));
     if (playbackPicker) {
@@ -963,9 +1038,9 @@ export class NodeEditor {
       body.append(outputRows, controls);
     }
     if (node.kind === "output") {
-      const outputs = this.graph.nodes.filter(item => item.kind === "output");
-      const order = outputs.findIndex(item => item.id === node.id);
+      const outputs = outputNodesInLayerOrder(this.graph);
       if (outputs.length > 1) {
+        const order = outputs.findIndex(item => item.id === node.id);
         const { field } = nodeChoiceField(outputs.map((_, i) => [String(i), `Layer ${i + 1}`]),
           String(order), "Layer order", value => this.reorderOutput(node, Number(value)));
         body.append(field);
@@ -1003,6 +1078,7 @@ export class NodeEditor {
       custom.setAttribute("aria-label", "Custom axis tag");
       custom.placeholder = "Axis tag";
       custom.value = tag;
+      bindInputSelection(custom);
       let editing = false;
       custom.addEventListener("blur", () => { editing = false; });
       custom.addEventListener("input", () => {
@@ -1148,6 +1224,26 @@ export class NodeEditor {
     return { id, element: wrap, canvas, status, samples: [] };
   }
 
+  private showTrimFrame(id: string, boundary: TrimFramePreview["boundary"], position?: number) {
+    const card = this.cards.get(id);
+    if (!card) return;
+    if (this.trimPreview?.frame.id !== id) {
+      this.clearChoicePreview();
+      this.clearTrimPreview();
+      const temporary = this.view.previews.includes(id) ? undefined : this.makePreview(id, "visual");
+      if (temporary) card.append(temporary.element);
+      this.trimPreview = { frame: { id, boundary, position }, temporary };
+      this.selectNode(id);
+    } else {
+      this.trimPreview.frame = { id, boundary, position };
+    }
+  }
+
+  private clearTrimPreview() {
+    this.trimPreview?.temporary?.element.remove();
+    this.trimPreview = undefined;
+  }
+
   private port(node: GraphNode, type: ValueType | undefined, connection: Omit<Port, "node">, outputLabel?: string) {
     const { input, output } = connection;
     const port = { node: node.id, ...connection };
@@ -1213,7 +1309,7 @@ export class NodeEditor {
     const candidate = next.nodes.find(item => item.id === id);
     if (!candidate) return;
     this.choicePreview = { graph: next, id };
-    const original = this.previews.find(target => target.id === id && !target.showRamp);
+    const original = this.previews.find(target => target.id === id && !target.showRamp && !target.sourceDuration);
     if (!original) return;
     const type = previewType(next, candidate);
     if (!type || type === original.element.dataset.type) return;
@@ -1262,10 +1358,10 @@ export class NodeEditor {
   }
 
   private reorderOutput(node: GraphNode, index: number) {
-    const outputs = this.graph.nodes.filter(item => item.kind === "output");
+    const outputs = outputNodesInLayerOrder(this.graph);
     const [current] = outputs.splice(outputs.findIndex(item => item.id === node.id), 1);
     outputs.splice(index, 0, current);
-    this.change({ ...this.graph, nodes: this.graph.nodes.map(item => item.kind === "output" ? outputs.shift()! : item) });
+    this.change({ ...this.graph, nodes: this.graph.nodes.map(item => item.kind === "output" ? outputs.pop()! : item) });
   }
 
   private local(x: number, y: number): Point {
@@ -1458,6 +1554,7 @@ export class NodeEditor {
     for (const id of this.selected) if (!next.has(id)) this.cards.get(id)?.classList.remove("is-selected");
     for (const id of next) if (!this.selected.has(id)) this.cards.get(id)?.classList.add("is-selected");
     this.selected = next;
+    if (next.size === 1) this.lastSelectedNodeId = next.values().next().value;
     if (this.selectedEdge) {
       this.edgePaths.find(item => item.edge === this.selectedEdge)?.path.classList.remove("nd-wire-selected");
       this.selectedEdge = undefined;
@@ -2377,6 +2474,7 @@ export class NodeEditor {
     input.placeholder = "Variable name";
     input.required = true;
     input.value = String(node?.data.name ?? "");
+    if (node) bindInputSelection(input);
     input.setAttribute("aria-label", "Variable name");
     const target = typeof node?.data.targetNode === "string" && typeof node.data.targetInput === "string"
       ? { node: node.data.targetNode, input: node.data.targetInput } : undefined;
@@ -2486,7 +2584,7 @@ export class NodeEditor {
       event.preventDefault();
       this.alignSelectedNodes();
     }
-    if (event.key === "Delete" && !this.cancelDrag && !target.closest(".nd-gradient, .nd-color-field")) {
+    if (event.key === "Delete" && !this.cancelDrag && !target.closest(".nd-gradient, .nd-color-field, .nd-trim-timeline")) {
       if (this.selectedEdge) this.removeEdge(this.selectedEdge);
       else if (this.selected.size) this.removeNodes(this.selected);
     }

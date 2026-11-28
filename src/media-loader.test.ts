@@ -1,12 +1,69 @@
-import { describe, it, expect } from "vitest";
-import { entryRenderKey, reconcileGrid } from "./media-loader";
-import type { MediaEntry } from "./media-registry";
+import { describe, it, expect, vi } from "vitest";
+import { entryRenderKey, reconcileGrid, setupMediaLoader } from "./media-loader";
+import { clearAll, getAllEntries, initRegistry, setOnChange, type MediaEntry } from "./media-registry";
 
 const base = (o: Partial<MediaEntry> = {}): MediaEntry =>
   ({ id: "1", name: "clip", url: "http://x/c.mp4", type: "video", ...o });
 
 const e = (id: string, name: string, o: Partial<MediaEntry> = {}): MediaEntry =>
   ({ id, name, url: `http://x/${name}.mp4`, type: "video", ...o });
+
+describe("media add bar", () => {
+  it("opens each file picker with an empty field and filters the current tab by source as you type", () => {
+    const defaults = vi.spyOn(window, "fetch").mockResolvedValue(new Response("[]"));
+    const video = e("1", "renamed", { originalUrl: "https://youtu.be/source123", thumbnail: "/test-assets/texture.webp" });
+    const texture = e("2", "grain", {
+      collection: "textures", type: "image", originalFileName: "original paper.webp", thumbnail: "/test-assets/texture.webp",
+    });
+    const videos = document.createElement("div");
+    const textures = document.createElement("div");
+    const search = (tab: HTMLElement, value: string) => {
+      const input = tab.querySelector<HTMLInputElement>("input[type=search]")!;
+      input.value = value;
+      input.dispatchEvent(new Event("input"));
+      return input;
+    };
+    const labels = (tab: HTMLElement) => Array.from(tab.querySelectorAll(".thumb-label"), label => label.textContent);
+
+    try {
+      initRegistry([video, e("3", "other", { thumbnail: video.thumbnail }), texture]);
+      setupMediaLoader(videos, false, textures);
+
+      for (const tab of [videos, textures]) {
+        const picker = tab.querySelector<HTMLInputElement>(".add-bar input[type=file]")!;
+        const pick = vi.spyOn(picker, "click").mockImplementation(() => {});
+        tab.querySelector<HTMLButtonElement>(".add-bar button")!.click();
+        expect(pick).toHaveBeenCalledOnce();
+        expect(picker.multiple).toBe(true);
+      }
+
+      const input = search(videos, video.originalUrl!);
+      expect(labels(videos)).toEqual(["renamed"]);
+      expect(input.autocomplete).toBe("off");
+      expect(input.hasAttribute("list")).toBe(false);
+      expect(labels(textures)).toEqual(["grain"]);
+
+      const packs = textures.querySelector("select")!;
+      packs.value = "particle-pack";
+      packs.dispatchEvent(new Event("change"));
+      search(textures, "original paper.webp");
+      expect(labels(textures)).toEqual(["grain"]);
+      search(textures, "/textures/pattern-pack/");
+      expect(labels(textures).length).toBeGreaterThan(0);
+      expect(labels(videos)).toEqual(["renamed"]);
+
+      search(videos, "unknown name").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      expect(videos.querySelector("[data-empty]")?.textContent).toBe("No matching media");
+      expect(getAllEntries("videos")).toHaveLength(2);
+      search(videos, "");
+      expect(labels(videos)).toEqual(["renamed", "other"]);
+    } finally {
+      defaults.mockRestore();
+      setOnChange(null);
+      clearAll();
+    }
+  });
+});
 
 describe("reconcileGrid", () => {
   it("creates one cell per entry, tagged for insert + flip", () => {

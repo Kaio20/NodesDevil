@@ -1,9 +1,11 @@
-import { CYCLES_PER_SECOND } from "./config";
+import { CYCLES_PER_SECOND, normalizeFrameOffset } from "./config";
 import { clampUnit, colorCss, colorFromCss, isColorValue } from "./color-value";
 import { gradientSampler } from "./gradient";
+import { EFFECT_FIELDS, fieldsToBakeBefore } from "./effect-fields";
 import {
-  expressionOperations, fftBands, inputsFor, isFontVariation, isPixelOutput, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputType,
-  pitchClasses, playbackCycles, rampInterpolation, rampStops, sequenceCyclesId, signalGraph, testCardStrips, type Band, type Graph, type GraphEdge, type GraphNode, type Literal,
+  expressionOperations, fftBands, inputsFor, isFontVariation, isPixelOutput, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputNodesInLayerOrder, outputType,
+  pitchClasses, playbackCycles, rampInterpolation, rampStops, sequenceCyclesId, signalGraph, testCardStrips, VIDEO_TEST_CARD,
+  type Band, type Graph, type GraphEdge, type GraphNode, type Literal,
 } from "./node-graph";
 import type { MediaEntry } from "./media-registry";
 
@@ -40,19 +42,38 @@ interface Expression {
   source: string;
   methods: string[];
   literal?: Literal;
+  effectFields?: readonly string[];
 }
 
-const expression = (source: string): Expression => ({ source, methods: [] });
+const expression = (source: string, effectFields?: readonly string[]): Expression => ({ source, methods: [], effectFields });
 const literal = (value: Literal): Expression => ({ ...expression(codeLiteral(value)), literal: value });
 const format = (value: Expression, separator = "") => [value.source, ...value.methods].join(separator);
 const method = (value: Expression, name: string, ...args: (Expression | undefined)[]): Expression => {
   while (args.length && args.at(-1) === undefined) args.pop();
-  return { source: value.source, methods: [...value.methods,
-    `.${name}(${args.map(arg => arg ? format(arg) : "undefined").join(", ")})`] };
+  const methods = [...value.methods];
+  const fields = fieldsToBakeBefore(name);
+  let effectFields = value.effectFields;
+  if (fields) {
+    if (effectFields?.some(field => fields.includes(field))) methods.push(`.renderBeforeEffect(${codeLiteral(name)})`);
+    effectFields = [...(effectFields ?? []).filter(field => !fields.includes(field)), fields[0]];
+  } else if (name === "render") {
+    effectFields = undefined;
+  } else if (name === "stack" || name === "sometimes") {
+    effectFields = [...(effectFields ?? []), ...args.flatMap(arg => arg?.effectFields ?? [])];
+  }
+  methods.push(`.${name}(${args.map(arg => arg ? format(arg) : "undefined").join(", ")})`);
+  return { source: value.source, methods, effectFields };
 };
-const invoke = (name: string, ...args: Expression[]) => expression(`${name}(${args.map(arg => format(arg)).join(", ")})`);
+const invoke = (name: string, ...args: Expression[]) =>
+  expression(`${name}(${args.map(arg => format(arg)).join(", ")})`, args.flatMap(arg => arg.effectFields ?? []));
 const reified = (value: Expression) => value.literal === undefined ? value : invoke("reify", value);
 const miniTokens = (pattern: string) => pattern.split(/[\s<>\[\](),{}:!?*%@/|]+/).filter(Boolean);
+
+function testCardExpression(): Expression {
+  const strips = testCardStrips.map(({ colors, y, height }) =>
+    `  ...${codeLiteral(colors)}.map((shade, i, colors) => color(shade).x((i + 0.5) / colors.length).y(${y}).width(1 / colors.length).height(${height}))`);
+  return expression(`stack(\n${strips.join(",\n")}\n)`);
+}
 
 function bounded(value: Expression | undefined, max: number): Expression | undefined {
   if (!value) return;
@@ -129,7 +150,7 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
 
   function fallback(node: GraphNode, output?: string) {
     addFallback(node.id);
-    return invoke("readNode", literal(node.id), ...(output ? [literal(output)] : []));
+    return { ...invoke("readNode", literal(node.id), ...(output ? [literal(output)] : [])), effectFields: [...EFFECT_FIELDS] };
   }
 
   function hiddenLayer(value: Expression, preferred?: Literal) {
@@ -188,7 +209,7 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
       if (result.literal === undefined && (counts.get(key) ?? 0) > 1 && (result.methods.length || result.source.includes("("))) {
         const name = `pattern${++variableIndex}`;
         statements.push(`const ${name} = ${format(result, "\n  ")}`);
-        result = expression(name);
+        result = expression(name, result.effectFields);
       }
       cache.set(cacheKey, result);
       return result;
@@ -236,6 +257,7 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
     switch (node.kind) {
       case "media":
       case "texture": {
+        if (node.kind === "texture" && (!node.data.media || node.data.media === VIDEO_TEST_CARD)) return testCardExpression();
         const medium = media.find(entry => entry.id === node.data.media);
         if (!medium || medium.unavailable) return;
         nativeMedia.add(medium);
@@ -249,14 +271,17 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         for (const entry of media) if (!tokens || tokens.has(entry.name)) nativeMedia.add(entry);
         return invoke("s", typeof pattern.literal === "string" ? expression(JSON.stringify(pattern.literal)) : pattern);
       }
-      case "previousFrame": return invoke("s", expression('"prev"'));
-      case "qr": return invoke("qr", required("payload"));
-      case "vignette": return invoke("vignette", value());
-      case "testCard": {
-        const strips = testCardStrips.map(({ colors, y, height }) =>
-          `  ...${codeLiteral(colors)}.map((shade, i, colors) => color(shade).x((i + 0.5) / colors.length).y(${y}).width(1 / colors.length).height(${height}))`);
-        return expression(`stack(\n${strips.join(",\n")}\n)`);
+      case "previousFrame": {
+        const offset = required("framesAgo");
+        if (offset.literal !== undefined) {
+          const frames = normalizeFrameOffset(offset.literal);
+          return invoke("s", expression(frames === 1 ? '"prev"' : `"prev:${frames}"`));
+        }
+        return invoke("s", method(reified(offset), "withValue", expression("value => ['prev', value]")));
       }
+      case "qr": return invoke("qr", required("payload"));
+      case "vignette": return { ...invoke("vignette", value()), effectFields: ["vignette"] };
+      case "testCard": return testCardExpression();
       case "color": {
         if (mode === "solid") return required("color");
         if (node.data.pattern === undefined && !incoming?.has("pattern")) {
@@ -349,7 +374,7 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         if (mode === "arrange") {
           if (sections.some(({ cycles }) => typeof cycles?.literal !== "number")) return;
           return invoke("arrange", ...sections.map(({ image, cycles }) =>
-            expression(`[${playbackCycles(cycles?.literal)}, ${format(image)}]`)));
+            expression(`[${playbackCycles(cycles?.literal)}, ${format(image)}]`, image.effectFields)));
         }
         return invoke(mode === "alternate" ? "slowcat" : "sequence", ...sections.map(({ image }) => image));
       }
@@ -360,7 +385,7 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         const y = input("y"), x = input("x");
         if (y) result = method(result, "sometimes", invoke("croph", y));
         if (x) result = method(result, "sometimes", invoke("cropw", x));
-        return result;
+        return x || y ? { ...result, effectFields: [...(result.effectFields ?? []), "cropx"] } : result;
       }
       case "stack": return mode === "repeat" ? effect("stackN", bounded(value(), 128)) : method(image(), "stack", required("second"));
       case "index": {
@@ -466,11 +491,12 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
 
   try {
     if (!outputs.length) throw new IncompleteGraph();
+    const layers = outputNodesInLayerOrder(draft);
     statements.push(format(invoke("setCpm", tempo ? read(tempo.id) : literal(CYCLES_PER_SECOND * 60))));
     outputs.forEach((node, index) => {
       const output = `$: ${format(read(node.id), "\n  ")}`;
       const note = index > 0 && coversCanvas(node)
-        ? `// Layer ${index + 1} covers the earlier outputs. For a background, put this layer first.\n` : "";
+        ? `// Layer ${layers.indexOf(node) + 1} covers the outputs behind it. For a background, move this Output to Layer ${layers.length}.\n` : "";
       statements.push(note + output);
     });
   } catch (error) {

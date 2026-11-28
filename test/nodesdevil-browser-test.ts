@@ -39,15 +39,15 @@ async function pixel(canvas: Locator, x = 0.03, y = 0.03) {
   }, { x, y });
 }
 
-async function waitPixel(canvas: Locator, test: (rgba: number[]) => boolean) {
+async function waitPixel(canvas: Locator, test: (rgba: number[]) => boolean, x?: number, y?: number) {
   const end = Date.now() + 20000;
   let rgba: number[];
   do {
-    rgba = await pixel(canvas);
+    rgba = await pixel(canvas, x, y);
     if (test(rgba)) return rgba;
     await new Promise(resolve => setTimeout(resolve, 80));
   } while (Date.now() < end);
-  rgba = await pixel(canvas);
+  rgba = await pixel(canvas, x, y);
   if (test(rgba)) return rgba;
   assert.fail("Canvas did not reach expected color: " + rgba);
 }
@@ -73,21 +73,22 @@ try {
     await tooltip.waitFor();
     assert.match(await tooltip.innerText(), text);
   };
-  const testCardTitle = page.locator('[data-kind="testCard"] .nd-node-title');
-  await hoverTooltip(testCardTitle, /built-in test image/);
+  const texture = page.locator('[data-kind="texture"]');
+  const textureTitle = texture.locator(".nd-node-title");
+  await hoverTooltip(textureTitle, /built-in test image/);
   const tooltipBox = await tooltip.boundingBox();
-  assert(tooltipBox && tooltipBox.y + tooltipBox.height < (await center(testCardTitle)).y);
+  assert(tooltipBox && tooltipBox.y + tooltipBox.height < (await center(textureTitle)).y);
   assert.equal(await tooltip.evaluate(tip => getComputedStyle(tip).pointerEvents), "none");
-  assert.equal(await testCardTitle.getAttribute("title"), null);
+  assert.equal(await textureTitle.getAttribute("title"), null);
   await page.keyboard.press("Escape");
   await tooltip.waitFor({ state: "hidden" });
   const run = page.locator(".nd-toolbar").getByRole("button", { name: /Run/ });
   await hoverTooltip(run, /Ctrl\/Cmd\+Enter/);
   assert((await tooltip.boundingBox())!.y > (await center(run)).y);
   await sidebarToggle.click();
-  await testCardTitle.click();
+  await textureTitle.click();
   await currentReference.waitFor();
-  assert.equal(await currentReference.textContent(), "Test Card");
+  assert.equal(await currentReference.textContent(), "Texture");
   assert.equal(await page.locator("#sidebar-panel.open").count(), 1);
   const referenceNav = referenceTab.getByRole("navigation", { name: "Reference categories" });
   const categoryHeaders = referenceNav.locator(".ref-nav-jump");
@@ -138,7 +139,7 @@ try {
   await waitPixel(projectionStage.locator("canvas"), rgba => rgba[0] > 210 && rgba[3] === 255);
   await projection.click();
   assert.equal(await projectionPanel.isVisible(), false);
-  await waitPixel(page.locator('[data-kind="testCard"] .nd-thumbnail'), rgba => rgba[0] > 210 && rgba[3] === 255);
+  await waitPixel(texture.locator(".nd-thumbnail"), rgba => rgba[0] > 210 && rgba[3] === 255);
   await seedMedia(page, [
     { name: "nodes-red", url: url + "/test-assets/red.mp4" },
     { name: "nodes-blue", url: url + "/test-assets/blue.png" },
@@ -186,8 +187,27 @@ try {
   const graph = await page.locator(".nd-viewport").boundingBox();
   assert(graph);
 
+  const sourcePreview = source.getByRole("button", { name: "Preview nodes-red" });
+  await sourcePreview.click();
+  await projection.click();
+  await source.locator(".nd-node-head").click({ position: { x: 4, y: 8 } });
+  assert.equal(await sourcePreview.getAttribute("aria-expanded"), "false");
+  await waitPixel(projectionStage.locator("canvas"), rgba => rgba[0] > 180 && rgba[1] < 50 && rgba[3] === 255);
+  assert.deepEqual(await pixel(stage), testCard);
+  await page.mouse.click(graph.x + 440, graph.y + 315);
+  assert.equal(await page.locator(".nd-node.is-selected").count(), 0);
+  const deselectedAt = await page.evaluate(() => (window as any).pdLiveFrame.wall as number);
+  await page.waitForFunction(wall => (window as any).pdLiveFrame.wall > wall, deselectedAt, { polling: 25 });
+  assert(await projectionStage.locator("canvas").isVisible());
+  await waitPixel(projectionStage.locator("canvas"), rgba => rgba[0] > 180 && rgba[1] < 50 && rgba[3] === 255);
+  assert.deepEqual(await pixel(stage), testCard);
+  await texture.locator(".nd-node-head").click({ position: { x: 4, y: 8 } });
+  await waitPixel(projectionStage.locator("canvas"), rgba => rgba[0] > 210 && rgba[1] > 210 && rgba[3] === 255);
+  await projection.click();
+  await sourcePreview.click();
+
   const sourceOutput = source.locator('[data-input=""]');
-  const cardOutput = page.locator('[data-kind="testCard"] [data-input=""]');
+  const cardOutput = texture.locator('[data-input=""]');
   const blank = { x: graph.x + 440, y: graph.y + 315 };
   const wires = page.locator(".nd-wire-hit");
   const pendingWire = page.locator(".nd-wire-drag");
@@ -448,7 +468,7 @@ try {
   const branchOutput = outputs.last();
   const branchHeader = branchOutput.locator("header");
   assert.notEqual(await branchOutput.getAttribute("data-node-id"), await originalOutput.getAttribute("data-node-id"));
-  assert.equal(await branchOutput.getByRole("combobox", { name: "Layer order" }).getAttribute("data-value"), "1");
+  assert.equal(await branchOutput.getByRole("combobox", { name: "Layer order" }).textContent(), "Layer 1");
   assert.equal(await wires.count(), 3);
 
   await originalHeader.click({ button: "right" });
@@ -533,7 +553,9 @@ try {
   await page.mouse.up();
   assert.equal(await rows.inputValue(), "");
 
+  await source.locator(".nd-node-head").click({ position: { x: 4, y: 8 } });
   await projection.click();
+  await projectionStage.locator("canvas").waitFor();
   const rounding = projectionPanel.locator("header").getByRole("spinbutton", { name: "Corner Radius", exact: true });
   const resetProjection = projectionPanel.getByRole("button", { name: "Reset", exact: true });
   const radiusCenter = await center(rounding);
@@ -1904,6 +1926,161 @@ try {
     assert.equal(diffPixels(rendered.pixels, reference.pixels, 0).drifted, 0);
   } finally {
     await examplePage.close();
+  }
+
+  const trimPage = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+  try {
+    const clipUrl = url + "/test-assets/HCP-4P0eoOo.mp4";
+    await trimPage.addInitScript(src => {
+      const graph = {
+        nodes: [
+          { id: "clip", kind: "video", x: 60, y: 100, data: { mode: "listPerCycle", "clip-1": src } },
+          { id: "clip-speed", kind: "speed", x: 60, y: 280, data: { value: 1 } },
+          { id: "trim", kind: "videoTrim", x: 325, y: 100, data: { mode: "range", begin: 0.1, end: 0.9 } },
+          { id: "trim-output", kind: "output", x: 590, y: 100, data: {} },
+        ],
+        edges: [
+          { from: "clip", to: "clip-speed", input: "image" },
+          { from: "clip-speed", to: "trim", input: "image" },
+          { from: "trim", to: "trim-output", input: "image" },
+        ],
+        variables: [],
+      };
+      localStorage.setItem("nodesdevil-session-v1", JSON.stringify({
+        live: graph, draft: graph, view: { x: 0, y: 0, zoom: 1, previews: [] }, media: [],
+      }));
+    }, clipUrl);
+    await trimPage.goto(url);
+    const { x, y, first, last, finalFrame, distance, clipDuration } = await trimPage.evaluate(async src => {
+      const video = document.createElement("video");
+      const videoEvents = {
+        wait(event: string) {
+          return new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`Video did not emit ${event}`)), 5000);
+            video.addEventListener(event, () => { clearTimeout(timer); resolve(); }, { once: true });
+          });
+        },
+      };
+      const ready = videoEvents.wait("loadeddata");
+      video.src = src;
+      await ready;
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext("2d")!;
+      const points = Array.from({ length: 49 }, (_, i) => ({ x: (i % 7 + 1) / 8, y: (Math.floor(i / 7) + 1) / 8 }));
+      const frames = [];
+      for (const position of [video.duration * 0.2, video.duration * 0.8, video.duration - 0.001]) {
+        const seek = videoEvents.wait("seeked");
+        video.currentTime = position;
+        await seek;
+        ctx.drawImage(video, 0, 0);
+        frames.push(points.map(({ x, y }) =>
+          [...ctx.getImageData(Math.floor(x * canvas.width), Math.floor(y * canvas.height), 1, 1).data]));
+      }
+      const sample = points.map((point, i) => ({
+        ...point, first: frames[0][i], last: frames[1][i], finalFrame: frames[2][i],
+        distance: Math.max(...frames[0][i].map((value, channel) => Math.abs(value - frames[1][i][channel]))),
+      })).sort((a, b) => b.distance - a.distance)[0];
+      return { ...sample, clipDuration: video.duration };
+    }, clipUrl);
+    assert(distance > 80);
+    const matches = (frame: number[]) => (rgba: number[]) => frame.every((value, i) => Math.abs(value - rgba[i]) < 32);
+    const trim = trimPage.locator('[data-node-id="trim"]');
+    const sourceDuration = trim.locator(".nd-port-row").filter({ hasText: /^Image/ })
+      .getByText(`${Number(clipDuration.toFixed(2))} s`, { exact: true });
+    await sourceDuration.waitFor();
+    const begin = trim.getByRole("spinbutton", { name: "From Start (%)" });
+    const end = trim.getByRole("spinbutton", { name: "End (%)", exact: true });
+    const thumbnail = trim.locator(".nd-thumbnail");
+    const projected = trimPage.locator(".nd-projection-stage canvas");
+    assert.equal(await begin.inputValue(), "10");
+    assert.equal(await end.inputValue(), "90");
+    assert.equal(await thumbnail.count(), 0);
+    await begin.fill("20");
+    await waitPixel(thumbnail, matches(first), x, y);
+    await end.fill("80");
+    await waitPixel(thumbnail, matches(last), x, y);
+    await waitPixel(projected, matches(last), x, y);
+    await end.fill("100");
+    await waitPixel(thumbnail, matches(finalFrame), x, y);
+    const bounds = await center(end);
+    await trimPage.mouse.move(bounds.x, bounds.y);
+    await trimPage.mouse.down();
+    await trimPage.mouse.move(bounds.x - 96, bounds.y);
+    assert(Number(await end.inputValue()) < 100);
+    await trimPage.keyboard.press("Escape");
+    await trimPage.mouse.up();
+    assert.equal(await end.inputValue(), "100");
+    await end.fill("80");
+    await waitPixel(thumbnail, matches(last), x, y);
+    await trimPage.getByRole("button", { name: "Export Code", exact: true }).click();
+    const exported = (await trimPage.locator("#editor-wrap .cm-line").allTextContents()).join("\n");
+    assert.match(exported, /\.begin\(0\.2\)\s+\.end\(0\.8\)/);
+    await trimPage.getByRole("button", { name: "Nodes", exact: true }).click();
+
+    const timeline = trim.getByRole("group", { name: "Video trim timeline" });
+    const startHandle = timeline.getByRole("slider", { name: "Trim start" });
+    const endHandle = timeline.getByRole("slider", { name: "Trim end" });
+    const track = timeline.locator(".nd-trim-track");
+    const { width: trackWidth } = (await track.boundingBox())!;
+    const dragHandle = async (handle: Locator, fraction: number) => {
+      const { x, y } = await center(handle);
+      await drag(trimPage, handle, { x: x + trackWidth * fraction, y });
+    };
+    const expectNear = (actual: string | null, expected: number, tolerance: number) => {
+      assert(actual !== null && Math.abs(Number(actual) - expected) < tolerance, `${actual} should be near ${expected}`);
+    };
+    assert.equal(await trimPage.getByRole("group", { name: "Video trim timeline" }).count(), 1);
+    assert.equal(await startHandle.getAttribute("aria-valuenow"), "20");
+    assert.equal(await endHandle.getAttribute("aria-valuenow"), "80");
+    await dragHandle(startHandle, 0.1);
+    expectNear(await begin.inputValue(), 30, 1);
+    assert.match(await begin.inputValue(), /^\d+(\.\d{1,2})?$/);
+    await dragHandle(endHandle, -0.1);
+    expectNear(await end.inputValue(), 70, 1);
+    assert.match(await end.inputValue(), /^\d+(\.\d{1,2})?$/);
+    await trimPage.keyboard.press("Control+z");
+    assert.equal(await end.inputValue(), "80");
+    await end.fill("81.23456");
+    await end.press("Tab");
+    assert.equal(await end.inputValue(), "81.23");
+    assert.equal(await endHandle.getAttribute("aria-valuenow"), "81.23");
+
+    await choose(trim, trim.getByRole("combobox", { name: "Mode", exact: true }), "Duration");
+    await sourceDuration.waitFor();
+    const duration = trim.getByRole("spinbutton", { name: "Duration", exact: true });
+    const durationBegin = trim.getByRole("spinbutton", { name: "Begin", exact: true });
+    await durationBegin.fill("0.8");
+    assert.equal(await endHandle.getAttribute("aria-valuenow"), "30");
+    assert.equal(await timeline.locator(".nd-trim-wraps").count(), 1);
+    await dragHandle(startHandle, -0.1);
+    expectNear(await durationBegin.inputValue(), 0.7, 0.01);
+    assert.equal(await duration.inputValue(), "0.5");
+    expectNear(await endHandle.getAttribute("aria-valuenow"), 20, 1);
+    const { x: endX, y: endY } = await center(endHandle);
+    await trimPage.mouse.move(endX, endY);
+    await trimPage.mouse.down();
+    await trimPage.mouse.move(endX + trackWidth * 0.1, endY);
+    expectNear(await duration.inputValue(), 0.6, 0.01);
+    await trimPage.keyboard.press("Escape");
+    await trimPage.mouse.up();
+    assert.equal(await duration.inputValue(), "0.5");
+    await dragHandle(endHandle, 0.65);
+    expectNear(await duration.inputValue(), 0.15, 0.01);
+    assert.match(await duration.inputValue(), /^\d+(\.\d{1,2})?$/);
+    assert.equal(await timeline.locator(".nd-trim-wraps").count(), 0);
+    await endHandle.press("End");
+    assert.equal(await endHandle.getAttribute("aria-valuenow"), "100");
+    await duration.fill("0.94321");
+    await duration.press("Tab");
+    assert.equal(await duration.inputValue(), "0.94");
+    const startBox = (await startHandle.boundingBox())!;
+    const endBox = (await endHandle.boundingBox())!;
+    assert(endBox.x + endBox.width <= startBox.x, "Wrapped handles should both remain reachable when they are close together");
+    assert(await sourceDuration.isVisible());
+  } finally {
+    await trimPage.close();
   }
 
   assert.deepEqual(errors, []);

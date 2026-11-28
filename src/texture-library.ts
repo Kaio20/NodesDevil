@@ -2,7 +2,7 @@ import { localTextureUrl, readTextureFolders, saveTextureFolder, type LocalTextu
 import { addMedia, getAllEntries, isTexture, type MediaEntry } from "./media-registry";
 import { textureFiles } from "./texture-files";
 
-type CatalogTexture = MediaEntry & { label: string };
+export type CatalogTexture = MediaEntry & { label: string };
 type TexturePack = { id: string; label: string; textures: CatalogTexture[] };
 
 function builtInPack(id: keyof typeof textureFiles, label: string, folder = ""): TexturePack {
@@ -34,7 +34,7 @@ function indexFolder(folder: LocalTextureFolder) {
     const url = localTextureUrl(folder.id, path);
     const label = path.replace(/\.[^.\/]+$/, "");
     const name = `${folder.label}_${label}`.replace(/[^a-zA-Z0-9_]+/g, "_");
-    return { id: url, url, type: "image", name, label };
+    return { id: url, url, type: "image", name, label, originalFileName: `${folder.label}/${path}` };
   });
   const pack = { id: folder.id, label: folder.label, textures };
   packs.push(pack);
@@ -87,5 +87,5 @@ export function catalogTexture(url: string) {
 
 export function useCatalogTexture(texture: CatalogTexture): MediaEntry {
   const existing = getAllEntries("textures").find(entry => entry.url === texture.url && isTexture(entry));
-  return existing ?? addMedia(texture.url, texture.name, "image", "textures", texture.thumbnail);
+  return existing ?? addMedia(texture.url, texture.name, "image", "textures", texture.thumbnail, texture.originalFileName);
 }

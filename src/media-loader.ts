@@ -4,7 +4,7 @@ import {
   uploadToServer, addFromServer, missingFromServer, guessTypeFromFile, isTexture, mediaNodeDrop, moveMediaBefore,
   type MediaCollection, type MediaEntry, type SourceItem,
 } from "./media-registry";
-import { getServerUrl, getServerStatus, subscribe as subscribeServer } from "./server-config";
+import { getServerUrl, getServerStatus, resolveUrl, subscribe as subscribeServer } from "./server-config";
 import { createServerSettingsButton } from "./server-settings-ui";
 import {
   startWebcam, startScreenCapture, stopStream, removeStream,
@@ -12,13 +12,31 @@ import {
 } from "./stream-manager";
 import { makeThumbCell, cellKey, insertName } from "./thumbs";
 import { ignoreDropClick, liftMediaThumbnail, sidebarDrop } from "./node-sidebar-drag";
-import { makeTextureCatalog } from "./texture-catalog";
+import { attachCatalogTextureDrag, makeCatalogTextureCell, makeTextureCatalog } from "./texture-catalog";
+import { getTexturePacks, useCatalogTexture, type CatalogTexture } from "./texture-library";
 import type { NodeDrop } from "./node-graph";
 import { phosphorIcon } from "./icons";
 
 type ViewMode = "edit" | "view";
 const FLIP_MS = 300;
 let render = () => {};
+
+function isMediaUrl(value: string): boolean {
+  if (/^(?:https?:|\/\/)/i.test(value)) {
+    try { return /^(?:https?:)?\/\/[^/\s]/i.test(value) && !/\s/.test(value) && Boolean(new URL(value, document.baseURI).hostname); }
+    catch { return false; }
+  }
+  if (/^(?:blob:|local-texture:|data:(?:image|video)\/)/i.test(value)) return true;
+  return !/[\s:]/.test(value) && (/^\//.test(value) || /\//.test(value.split(/[?#]/)[0]) ||
+    /\.(?:mp4|m4v|webm|mov|mkv|avi|ogv|png|apng|jpe?g|gif|webp|avif|svg|bmp|ico)(?:[?#]|$)/i.test(value));
+}
+
+function matchesMediaSearch(entry: MediaEntry, query: string, label = ""): boolean {
+  if ([entry.name, label, entry.originalFileName, entry.originalUrl, entry.url].some(value => value?.toLowerCase().includes(query))) return true;
+  if (!entry.url || /^[a-z][a-z0-9+.-]*:/i.test(entry.url)) return false;
+  try { return new URL(resolveUrl(entry.url), document.baseURI).href.toLowerCase().includes(query); }
+  catch { return false; }
+}
 
 function flipEnabled(): boolean {
   return !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -129,6 +147,9 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
   const viewModeKey = "picodevil-" + collection + "-view";
   const gridScrollKey = "picodevil-" + collection + "-scroll";
   let viewMode: ViewMode = localStorage.getItem(viewModeKey) === "edit" ? "edit" : "view";
+  let query = "";
+  let shownQuery = "";
+  let shownPackId: string | undefined;
   const catalog = collection === "textures" ? makeTextureCatalog(render, showToast) : undefined;
   const serverSettings = createServerSettingsButton().el;
 
@@ -233,7 +254,7 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
     // survive subsequent renders; only the active pane is shown.
     if (!container.querySelector("[data-add-bar]")) {
       container.appendChild(makeAddBar());
-      if (catalog) container.append(catalog.controls, catalog.grid);
+      if (catalog) container.append(catalog.controls);
     }
     if (!container.querySelector("[data-list]")) {
       const list = document.createElement("div");
@@ -248,7 +269,7 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
       // Persist scroll as the user scrolls (skip the programmatic restore below,
       // which would otherwise re-save a possibly-clamped value).
       grid.addEventListener("scroll", () => {
-        if (restoreGridScroll) return;
+        if (restoreGridScroll || query || catalog?.selectedPack()) return;
         gridScroll = grid.scrollTop;
         saveGridScroll();
       }, { passive: true });
@@ -257,21 +278,43 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
 
     const list = container.querySelector<HTMLElement>("[data-list]")!;
     const grid = container.querySelector<HTMLElement>("[data-grid]")!;
-    const editing = viewMode === "edit";
-    const browsing = catalog?.browsing();
-    list.style.display = !browsing && editing ? "" : "none";
-    grid.style.display = !browsing && !editing ? "" : "none";
+    const pack = query ? undefined : catalog?.selectedPack();
+    const editing = !pack && viewMode === "edit";
+    list.style.display = editing ? "" : "none";
+    grid.style.display = editing ? "none" : "";
+
+    let entries = pack ? [] : getAllEntries(collection);
+    let textures = pack?.textures ?? [];
+    if (query) {
+      entries = entries.filter(entry => matchesMediaSearch(entry, query));
+      if (catalog) {
+        const urls = new Set(entries.map(entry => entry.url));
+        textures = getTexturePacks().flatMap(({ label, textures }) => {
+          const packMatches = label.toLowerCase().includes(query);
+          return textures.filter(texture => !urls.has(texture.url) &&
+            (packMatches || matchesMediaSearch(texture, query, texture.label)));
+        });
+      }
+    }
+    const emptyMessage = query ? "No matching media" : "No media added yet";
+    const resultsChanged = query !== shownQuery || pack?.id !== shownPackId;
+    if (resultsChanged) {
+      shownQuery = query;
+      shownPackId = pack?.id;
+      restoreGridScroll = true;
+    }
 
     // Reconcile only the visible pane in place — no scroll position lost. The
     // hidden pane is left stale and refreshed the next time it's shown.
-    const entries = getAllEntries(collection);
-    if (!browsing && editing) {
-      reconcileList(list, entries);
-    } else if (!browsing) {
-      reconcileGrid(grid, entries);
+    if (editing) {
+      reconcileList(list, entries, emptyMessage, textures);
+      if (resultsChanged) list.scrollTop = 0;
+    } else {
+      reconcileGrid(grid, entries, emptyMessage, textures);
+      if (resultsChanged) grid.scrollTop = 0;
       // One-shot restore of the persisted scroll, once entries exist (rows are
       // fixed-height, so the grid's full height is known as soon as they're added).
-      if (restoreGridScroll && entries.length > 0 && container.classList.contains("active")) {
+      if (!query && !pack && restoreGridScroll && entries.length > 0 && container.classList.contains("active")) {
         grid.scrollTop = gridScroll;
         restoreGridScroll = false;
       }
@@ -300,7 +343,7 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
     for (const file of files) {
       const type = guessTypeFromFile(file);
       const name = file.name.replace(/\.[^.]+$/, "");
-      const entry = addMedia(URL.createObjectURL(file), name, type, collection);
+      const entry = addMedia(URL.createObjectURL(file), name, type, collection, undefined, file.name);
       // /upload transcodes to MP4. Keep local textures as images to preserve transparency.
       if (collection === "textures" && type === "image") continue;
       if (getServerUrl() && getServerStatus() !== "error") {
@@ -323,22 +366,51 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
     addBar.className = "add-bar";
 
     const input = document.createElement("input");
-    input.type = "text";
-    input.placeholder = "paste URL to add...";
+    input.type = "search";
+    input.placeholder = "Search or paste URL…";
+    input.setAttribute("aria-label", `Search ${collection} or paste a URL to add`);
+    input.autocomplete = "off";
+    input.autocapitalize = "off";
+    input.spellcheck = false;
     input.className = "pd-input";
 
-    const addBtn = document.createElement("button");
-    addBtn.textContent = "Add";
-    addBtn.className = "pd-btn";
-    addBtn.addEventListener("click", () => {
-      const url = input.value.trim();
-      if (!url) return;
-      addUrl(url);
-      input.value = "";
+    const fileInput = document.createElement("input");
+    fileInput.type = "file";
+    fileInput.accept = "image/*,video/*,.mkv,.avi";
+    fileInput.multiple = true;
+    fileInput.hidden = true;
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files) addFiles(fileInput.files);
+      fileInput.value = "";
     });
 
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.textContent = "Add";
+    addBtn.className = "pd-btn";
+    addBtn.title = "Open local media files";
+    addBtn.addEventListener("click", () => {
+      const url = input.value.trim();
+      if (!url) {
+        fileInput.click();
+        return;
+      }
+      if (!isMediaUrl(url)) return;
+      input.value = "";
+      updateSearch();
+      addUrl(url);
+    });
+
+    function updateSearch() {
+      const value = input.value.trim();
+      query = value.toLowerCase();
+      addBtn.disabled = Boolean(value) && !isMediaUrl(value);
+      addBtn.title = value ? "Add media URL" : "Open local media files";
+      render();
+    }
+    input.addEventListener("input", updateSearch);
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") addBtn.click();
+      if (e.key === "Enter" && !e.isComposing && input.value.trim()) addBtn.click();
     });
 
     const camBtn = document.createElement("button");
@@ -367,28 +439,7 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
       }
     });
 
-    addBar.appendChild(input);
-    addBar.appendChild(addBtn);
-    if (catalog) {
-      const fileInput = document.createElement("input");
-      fileInput.type = "file";
-      fileInput.accept = "image/*,video/*,.mkv,.avi";
-      fileInput.multiple = true;
-      fileInput.hidden = true;
-      fileInput.addEventListener("change", () => {
-        if (fileInput.files) addFiles(fileInput.files);
-        fileInput.value = "";
-      });
-      const files = document.createElement("button");
-      files.type = "button";
-      files.className = "pd-btn";
-      files.textContent = "Files";
-      files.title = "Open local media files. Local images are available for this session.";
-      files.addEventListener("click", () => fileInput.click());
-      addBar.append(files, fileInput);
-    }
-    addBar.appendChild(camBtn);
-    addBar.appendChild(screenBtn);
+    addBar.append(input, addBtn, fileInput, camBtn, screenBtn);
     return addBar;
   }
 
@@ -612,37 +663,28 @@ function updateCellProgress(cell: HTMLElement, entry: MediaEntry) {
   showProgress(badge, p.icon, p.short, p.title);
 }
 
-function reconcileList(list: HTMLElement, entries: MediaEntry[]) {
-  // Index existing rows by entry name.
-  const byName = new Map<string, HTMLElement>();
+function reconcileList(list: HTMLElement, entries: MediaEntry[], emptyMessage: string, textures: readonly CatalogTexture[]) {
+  const byId = new Map<string, HTMLElement>();
   for (const child of Array.from(list.children) as HTMLElement[]) {
-    const name = child.dataset.entryName;
-    if (name) byName.set(name, child);
+    if (child.dataset.entryId) byId.set(child.dataset.entryId, child);
   }
 
   const seen = new Set<string>();
 
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    seen.add(entry.name);
-    const key = entryRenderKey(entry);
-    let row = byName.get(entry.name);
+  for (let i = 0; i < entries.length + textures.length; i++) {
+    const texture = i >= entries.length ? textures[i - entries.length] : undefined;
+    const entry = texture ?? entries[i];
+    seen.add(entry.id);
+    const key = `${entry.name}\0${entryRenderKey(entry)}`;
+    let row = byId.get(entry.id);
 
-    if (row) {
-      // Replace row only when something visual changed.
-      if (row.dataset.entryKey !== key) {
-        const newRow = makeRow(entry);
-        newRow.dataset.entryName = entry.name;
-        newRow.dataset.entryKey = key;
-        list.replaceChild(newRow, row);
-        row = newRow;
-        byName.set(entry.name, row);
-      }
-    } else {
-      row = makeRow(entry);
-      row.dataset.entryName = entry.name;
-      row.dataset.entryKey = key;
-      byName.set(entry.name, row);
+    if (!row || row.dataset.entryKey !== key) {
+      const newRow = makeRow(entry, texture);
+      newRow.dataset.entryId = entry.id;
+      newRow.dataset.entryName = entry.name;
+      newRow.dataset.entryKey = key;
+      if (row) list.replaceChild(newRow, row);
+      row = newRow;
     }
 
     // Refresh progress text in place (row was reused, key excludes percentages).
@@ -656,26 +698,16 @@ function reconcileList(list: HTMLElement, entries: MediaEntry[]) {
   }
 
   // Remove rows for entries that no longer exist.
-  for (const [name, el] of byName) {
-    if (!seen.has(name)) el.remove();
+  for (const [id, el] of byId) {
+    if (!seen.has(id)) el.remove();
   }
 
-  // Empty-state placeholder.
-  const emptyEl = list.querySelector<HTMLElement>("[data-empty]");
-  if (entries.length === 0 && !emptyEl) {
-    const empty = document.createElement("p");
-    empty.dataset.empty = "1";
-    empty.textContent = "No media added yet";
-    empty.className = "vid-empty";
-    list.prepend(empty);
-  } else if (entries.length > 0 && emptyEl) {
-    emptyEl.remove();
-  }
+  updateEmptyState(list, seen.size, emptyMessage);
 }
 
 /** Reconcile the "view"-mode thumbnail grid in place — mirror of reconcileList,
  *  keyed by entry id, reusing cells whose cellKey is unchanged (no img reload). */
-export function reconcileGrid(grid: HTMLElement, entries: MediaEntry[]) {
+export function reconcileGrid(grid: HTMLElement, entries: MediaEntry[], emptyMessage = "No media added yet", textures: readonly CatalogTexture[] = []) {
   const byId = new Map<string, HTMLElement>();
   for (const child of Array.from(grid.children) as HTMLElement[]) {
     if (child.dataset.entryId) byId.set(child.dataset.entryId, child);
@@ -683,18 +715,19 @@ export function reconcileGrid(grid: HTMLElement, entries: MediaEntry[]) {
 
   const seen = new Set<string>();
 
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
+  for (let i = 0; i < entries.length + textures.length; i++) {
+    const texture = i >= entries.length ? textures[i - entries.length] : undefined;
+    const entry = texture ?? entries[i];
     seen.add(entry.id);
     const key = cellKey(entry);
     let cell = byId.get(entry.id);
 
     if (!cell || cell.dataset.cellKey !== key) {
-      const newCell = makeThumbCell(entry, insertName);
+      const newCell = texture ? makeCatalogTextureCell(texture) : makeThumbCell(entry, insertName);
       newCell.dataset.entryId = entry.id;
       newCell.dataset.cellKey = key;
       // Drag the cell to reorder (shared registry order → the list reorders too).
-      attachReorder(newCell, newCell, entry, "x");
+      if (!texture) attachReorder(newCell, newCell, entry, "x");
       if (cell) grid.replaceChild(newCell, cell);
       cell = newCell;
       byId.set(entry.id, cell);
@@ -712,18 +745,23 @@ export function reconcileGrid(grid: HTMLElement, entries: MediaEntry[]) {
     if (!seen.has(id)) el.remove();
   }
 
-  // Empty-state placeholder (spans the whole grid width).
-  const emptyEl = grid.querySelector<HTMLElement>("[data-empty]");
-  if (entries.length === 0 && !emptyEl) {
-    const empty = document.createElement("p");
+  updateEmptyState(grid, seen.size, emptyMessage);
+}
+
+function updateEmptyState(pane: HTMLElement, count: number, message: string) {
+  let empty = pane.querySelector<HTMLElement>("[data-empty]");
+  if (count > 0) {
+    empty?.remove();
+    return;
+  }
+  if (!empty) {
+    empty = document.createElement("p");
     empty.dataset.empty = "1";
-    empty.textContent = "No media added yet";
     empty.className = "vid-empty";
     empty.style.gridColumn = "1 / -1";
-    grid.appendChild(empty);
-  } else if (entries.length > 0 && emptyEl) {
-    emptyEl.remove();
+    pane.appendChild(empty);
   }
+  if (empty.textContent !== message) empty.textContent = message;
 }
 
 // --- Drag to reorder (Pointer Events → mouse, touch, and pen alike), with a
@@ -850,7 +888,7 @@ function attachReorder(handle: HTMLElement, item: HTMLElement, entry: MediaEntry
   });
 }
 
-function makeRow(entry: MediaEntry): HTMLElement {
+function makeRow(entry: MediaEntry, texture?: CatalogTexture): HTMLElement {
   const row = document.createElement("div");
   row.className = "vid-row";
 
@@ -862,7 +900,7 @@ function makeRow(entry: MediaEntry): HTMLElement {
   thumb.className = "vid-thumb";
   thumb.dataset.flipKey = entry.name;
   thumb.title = `Insert "${entry.name}"`;
-  thumb.addEventListener("click", () => insertName(entry.name));
+  thumb.addEventListener("click", () => insertName(texture ? useCatalogTexture(texture).name : entry.name));
   if (isStream) {
     const active = isStreamActive(entry.name);
     const status = active ? "Active" : "Disconnected";
@@ -879,13 +917,22 @@ function makeRow(entry: MediaEntry): HTMLElement {
     warn.style.fontSize = "18px";
     warn.title = "Won't play — couldn't decode this source. It may be an unsupported format (e.g. 10-bit HEVC from an iPhone), corrupt, or offline.";
     thumb.appendChild(warn);
-  } else if (entry.thumbnail) {
+  } else if (entry.thumbnail || texture) {
     const img = document.createElement("img");
-    img.src = entry.thumbnail; // styled via `.vid-thumb img`
+    img.src = entry.thumbnail ?? resolveUrl(entry.url);
+    if (texture) img.loading = "lazy";
     img.draggable = false; // so dragging the thumb reorders the row, not the image
     thumb.appendChild(img);
   }
   row.appendChild(thumb);
+
+  if (texture) {
+    const label = document.createElement("span");
+    label.textContent = texture.label;
+    row.append(label);
+    attachCatalogTextureDrag(thumb, texture);
+    return row;
+  }
 
   // Name input
   const nameInput = document.createElement("input");

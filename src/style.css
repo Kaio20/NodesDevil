@@ -613,6 +613,11 @@ body {
   font-size: 16px;
 }
 
+.add-bar .pd-btn:disabled {
+  color: var(--fg-dimmer);
+  cursor: default;
+}
+
 .texture-controls {
   display: flex;
   gap: 4px;

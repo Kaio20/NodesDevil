@@ -3,6 +3,7 @@ import {
   whiteColor, wrapHue, type ColorValue,
 } from "./color-value";
 import { trackPointerDrag } from "./node-number-input";
+import { bindInputSelection } from "./node-input-selection";
 
 const recentKey = "nodesdevil-recent-colors";
 const recentLimit = 8;
@@ -177,7 +178,7 @@ export function colorField(initial: ColorValue | undefined, label: string, commi
   alpha.addEventListener("input", () => { working = { ...working, alpha: alpha.valueAsNumber }; refresh(); });
   level.addEventListener("change", apply);
   alpha.addEventListener("change", apply);
-  hex.addEventListener("focus", () => hex.select());
+  bindInputSelection(hex);
   hex.addEventListener("input", () => hex.removeAttribute("aria-invalid"));
   hex.addEventListener("change", () => {
     const value = parseHexColor(hex.value, working.alpha);

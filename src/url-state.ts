@@ -6,7 +6,7 @@ import type { MediaEntry } from "./media-registry";
  * device-specific) and live in localStorage instead.
  */
 export type UrlMediaEntry = Pick<MediaEntry, "id" | "name" | "url" | "type"> &
-  Partial<Pick<MediaEntry, "duration" | "streamKind" | "deviceId" | "thumbnail" | "collection">>;
+  Partial<Pick<MediaEntry, "duration" | "streamKind" | "deviceId" | "thumbnail" | "collection" | "originalUrl" | "originalFileName">>;
 
 export type FftConfig = { bins: number; smooth: number; cutoff: number; scale: number };
 type UrlState = { v: number; code: string; media: UrlMediaEntry[]; fft?: FftConfig };
@@ -38,6 +38,8 @@ function stripEntry(e: MediaEntry): UrlMediaEntry {
     name: e.name,
     url: e.url,
     type: e.type,
+    ...(e.originalUrl ? { originalUrl: e.originalUrl } : {}),
+    ...(e.originalFileName ? { originalFileName: e.originalFileName } : {}),
     ...(e.collection ? { collection: e.collection } : {}),
     ...(e.duration != null ? { duration: e.duration } : {}),
     ...(e.streamKind != null ? { streamKind: e.streamKind } : {}),

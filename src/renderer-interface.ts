@@ -152,7 +152,7 @@ export interface Renderer {
   clearTarget?(): void;
   /** Flush pending draws and blit current canvas state to the "all" FBO for mid-frame compositing. */
   snapshotSoFar(): void;
-  /** Blit the current canvas output to the "prev" FBO for next-frame feedback. */
+  /** Save the current canvas output to the GPU frame history for feedback. */
   captureAll(): void;
   /** Frame-end maintenance: recycle stale auto-modulator FBOs. Optional —
    *  backends without FBOs omit it. Called after captureAll each frame. */

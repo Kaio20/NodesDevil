@@ -11,6 +11,10 @@ export type MediaEntry = {
   id: string;
   name: string;
   url: string;
+  /** Source URL retained when the playable URL changes during import. */
+  originalUrl?: string;
+  /** Local filename or folder-relative path, independent of the editable name. */
+  originalFileName?: string;
   type: "video" | "image" | "stream";
   /** Missing on older media, which belong to Videos. */
   collection?: MediaCollection;
@@ -62,7 +66,7 @@ function save() {
  * Call this once at startup before any other registry operations.
  * @internal
  */
-export function initRegistry(entries: Pick<MediaEntry, "id" | "name" | "url" | "type" | "collection" | "duration" | "streamKind" | "deviceId" | "thumbnail">[]) {
+export function initRegistry(entries: Pick<MediaEntry, "id" | "name" | "url" | "type" | "collection" | "duration" | "streamKind" | "deviceId" | "thumbnail" | "originalUrl" | "originalFileName">[]) {
   registry.length = 0;
   for (const entry of entries) {
     const migratedUrl = entry.url ? migrateLegacyServerUrl(entry.url) : entry.url;
@@ -71,7 +75,8 @@ export function initRegistry(entries: Pick<MediaEntry, "id" | "name" | "url" | "
     // row render an <img> straight away instead of regenerating a frame client-side —
     // which iOS Safari can't do for video sources.
     const thumb = entry.thumbnail ?? localStorage.getItem(THUMB_STORAGE_PREFIX + entry.id) ?? undefined;
-    registry.push({ ...entry, url: migratedUrl, ...(thumb ? { thumbnail: thumb } : {}) } as MediaEntry);
+    const originalUrl = entry.originalUrl ?? (migratedUrl !== entry.url ? entry.url : undefined);
+    registry.push({ ...entry, url: migratedUrl, ...(originalUrl ? { originalUrl } : {}), ...(thumb ? { thumbnail: thumb } : {}) });
   }
   onChange?.();
   // Drop orphaned thumbnail cache entries — localStorage thumbs whose id is no
@@ -158,6 +163,7 @@ function getEntryById(id: string): MediaEntry | undefined {
 
 export function addMedia(
   url: string, name?: string, type?: "video" | "image", collection: MediaCollection = "videos", thumbnail?: string,
+  originalFileName?: string,
 ): MediaEntry {
   const baseName = name ?? deriveNameFromUrl(url);
   const finalName = uniqueName(baseName);
@@ -165,6 +171,7 @@ export function addMedia(
     id: crypto.randomUUID(), name: finalName, url, type: type ?? guessType(url),
     ...(collection === "textures" ? { collection } : {}),
     ...(thumbnail ? { thumbnail } : {}),
+    ...(originalFileName ? { originalFileName } : {}),
   };
   registry.push(entry);
   save();
@@ -221,6 +228,10 @@ export function moveMediaBefore(name: string, beforeName: string | null) {
 export function updateUrl(name: string, url: string) {
   const entry = registry.find(e => e.name === name);
   if (!entry) return;
+  if (entry.url !== url) {
+    entry.originalUrl = undefined;
+    entry.originalFileName = undefined;
+  }
   entry.url = url;
   entry.duration = undefined;
   entry.unavailable = undefined;
@@ -271,7 +282,9 @@ export function mediaNodeDrop(entry: MediaEntry): NodeDrop {
 
 export function exportAll(collection?: MediaCollection): string {
   return JSON.stringify(
-    getAllEntries(collection).map(({ name, url, type, collection }) => ({ name, url, type, collection })),
+    getAllEntries(collection).map(({ name, url, type, collection, originalUrl, originalFileName }) => (
+      { name, url, type, collection, originalUrl, originalFileName }
+    )),
     null,
     2
   );
@@ -498,6 +511,7 @@ export function uploadToServer(name: string, file: File, serverBase?: string): P
     const entry = registry.find(e => e.name === name);
     if (!entry) return reject(new Error(`Entry not found: ${name}`));
     const { id } = entry;
+    entry.originalFileName ??= file.name;
 
     // The server caps the upload body (default 1 GiB) and would 413 anyway, so
     // reject up front rather than push a doomed multi-hundred-MB transfer. The
@@ -587,7 +601,8 @@ export async function downloadYouTube(name: string, serverBase?: string) {
     console.warn(`[downloadYouTube] entry not found for name="${name}"`);
     return;
   }
-  const { id, url: ytUrl } = entry;
+  const { id } = entry;
+  const ytUrl = entry.originalUrl && isYouTubeUrl(entry.originalUrl) ? entry.originalUrl : entry.url;
   console.log(`[downloadYouTube] starting: name="${name}", id=${id}`);
   entry.downloading = true;
   entry.error = undefined;
@@ -602,6 +617,7 @@ export async function downloadYouTube(name: string, serverBase?: string) {
     const current = getEntryById(id);
     console.log(`[downloadYouTube] fetch complete: current entry name="${current?.name ?? "NOT FOUND"}"`);
     if (!current) return; // entry was deleted while downloading
+    current.originalUrl = ytUrl;
     current.url = data.url;
     current.type = "video";
     if (data.ready) {

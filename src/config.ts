@@ -6,6 +6,13 @@
 
 export const CYCLES_PER_SECOND = 0.5;
 
+/** Full-resolution GPU snapshots kept for Previous Frame feedback. */
+export const MAX_FRAME_HISTORY = 8;
+
+export function normalizeFrameOffset(value: unknown): number {
+  return Math.max(1, Math.min(MAX_FRAME_HISTORY, Math.round(Number(value)) || 1));
+}
+
 /**
  * Wall-clock budget for a single user-code evaluation (ms). User code runs
  * synchronously via `new Function`, so a `while(true){}` would freeze the tab with

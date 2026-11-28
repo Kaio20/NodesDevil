@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { examples } from "./examples";
 import { createExampleGraph } from "./node-examples";
 import { exportNodeCode } from "./node-code";
-import { makeNode, type Graph } from "./node-graph";
+import type { BakeSegment } from "./effect-fields";
+import { makeNode, starterGraph, VIDEO_TEST_CARD, type Graph } from "./node-graph";
 import { compileLiveGraph, readLiveGraph } from "./node-runtime";
 import { collectScreens, initRegistry, resetRegistry } from "./pattern-registry";
 import { runTranspiled } from "./eval-sandbox";
@@ -17,6 +18,17 @@ function runExport(code: string) {
 }
 
 describe("PicoDevil node export", () => {
+  it("exports the Texture test card as native code for the default and explicit selection", () => {
+    const graph = starterGraph();
+    const [texture, output] = graph.nodes;
+    expect(texture.kind).toBe("texture");
+    const code = exportNodeCode(graph, []);
+    expect(code).toContain("$: stack(");
+    expect(code).not.toContain("nodeGraph");
+    expect(exportNodeCode({ ...graph, nodes: [{ ...texture, data: { media: VIDEO_TEST_CARD } }, output] }, [])).toBe(code);
+    expect(runExport(code)[0].queryArc(0, 0).length).toBeGreaterThan(1);
+  });
+
   it("uses the previous frame as a source and exports a separate effect pass", () => {
     const previous = makeNode("previousFrame", 0, 0);
     const barrel = makeNode("barrel", 0, 0, { value: 0.3 });
@@ -33,6 +45,72 @@ describe("PicoDevil node export", () => {
       const [hap] = screen.queryArc(0, 0);
       expect(hap.value).toMatchObject({ _type: "pattern", src: "prev", cropx: 0.25, cropw: 0.5 });
       expect(hap.value._bakeSegments).toHaveLength(1);
+    }
+  });
+
+  it("automatically bakes each repeated Barrel, even across a layout node", () => {
+    const nodes = [
+      makeNode("previousFrame", 0, 0),
+      makeNode("barrel", 0, 0, { value: 0.2 }),
+      makeNode("scale", 0, 0, { value: 0.5 }),
+      makeNode("barrel", 0, 0, { value: 0.4 }),
+      makeNode("barrel", 0, 0, { value: 0.6 }),
+      makeNode("output", 0, 0),
+    ];
+    const graph: Graph = { nodes, variables: [], edges: nodes.slice(1).map((node, i) =>
+      ({ from: nodes[i].id, to: node.id, input: "image" })) };
+    const code = exportNodeCode(graph, []);
+    expect(code.match(/\.renderBeforeEffect\('barrel'\)/g)).toHaveLength(2);
+    for (const screen of [...runExport(code), ...compileLiveGraph(graph).screens]) {
+      const { value } = screen.queryArc(0, 0)[0];
+      expect(value).toMatchObject({ barrel: 0.6, scaleX: 0.5, scaleY: 0.5 });
+      expect(value._bakeSegments.map(({ effects }: BakeSegment) => effects)).toEqual([{ barrel: 0.2 }, { barrel: 0.4 }]);
+    }
+  });
+
+  it("keeps compatible effects in one pass and bakes only conflicting tiles in a stack", () => {
+    const source = makeNode("previousFrame", 0, 0);
+    const brightness = makeNode("brightness", 0, 0, { value: 0.2 });
+    const stack = makeNode("stack", 0, 0, { mode: "overlay" });
+    const barrel = makeNode("barrel", 0, 0, { value: 0.4 });
+    const contrast = makeNode("contrast", 0, 0, { value: 1.5 });
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = { nodes: [source, brightness, stack, barrel, contrast, output], variables: [], edges: [
+      { from: source.id, to: brightness.id, input: "image" },
+      { from: brightness.id, to: stack.id, input: "image" },
+      { from: source.id, to: stack.id, input: "second" },
+      { from: stack.id, to: barrel.id, input: "image" },
+      { from: barrel.id, to: contrast.id, input: "image" },
+      { from: contrast.id, to: output.id, input: "image" },
+    ] };
+    const code = exportNodeCode(graph, []);
+    expect(code.match(/\.renderBeforeEffect\('barrel'\)/g)).toHaveLength(1);
+    expect(code).not.toContain(".renderBeforeEffect('contrast')");
+    for (const screen of [...runExport(code), ...compileLiveGraph(graph).screens]) {
+      const tiles = screen.queryArc(0, 0).map(hap => hap.value);
+      expect(tiles).toHaveLength(2);
+      expect(tiles.every(tile => tile.barrel === 0.4 && tile.contrast === 1.5)).toBe(true);
+      expect(tiles.map(tile => tile._bakeSegments?.map(({ effects }: BakeSegment) => effects))).toEqual([[{ brightness: 0.2 }], undefined]);
+    }
+  });
+
+  it("reads a fixed or patterned frame offset in both the graph and exported code", () => {
+    const previous = makeNode("previousFrame", 0, 0, { framesAgo: 4 });
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = { nodes: [previous, output], variables: [],
+      edges: [{ from: previous.id, to: output.id, input: "image" }] };
+    const code = exportNodeCode(graph, []);
+    expect(code).toContain('s("prev:4")');
+    for (const screen of [...runExport(code), ...compileLiveGraph(graph).screens]) {
+      expect(screen.queryArc(0, 0)[0].value.src).toBe("prev:4");
+    }
+
+    const offsets = makeNode("numberPattern", 0, 0, { pattern: "0 3 20" });
+    graph.nodes.push(offsets);
+    graph.edges.push({ from: offsets.id, to: previous.id, input: "framesAgo" });
+    for (const screen of [...runExport(exportNodeCode(graph, [])), ...compileLiveGraph(graph).screens]) {
+      const sources = [0.1, 0.5, 0.9].map(cycle => screen.queryArc(cycle, cycle)[0].value.src);
+      expect(sources).toEqual(["prev", "prev:3", "prev:8"]);
     }
   });
 
@@ -214,9 +292,12 @@ describe("PicoDevil node export", () => {
     const background = graph.nodes.find(node => node.kind === "output")!;
     graph.nodes = [...graph.nodes.filter(node => node !== background), background];
     const code = exportNodeCode(graph, []);
-    expect(code).toContain(`// Layer 2 covers the earlier outputs. For a background, put this layer first.\n$: s("#222")`);
+    expect(code).toContain(`// Layer 1 covers the outputs behind it. For a background, move this Output to Layer 2.\n$: s("#222")`);
     const lastScreen = runExport(code).at(-1)!;
     expect(lastScreen.queryArc(0, 0)[0].value).toEqual({ _type: "color", color: "#222" });
+
+    graph.nodes.push(makeNode("output", 0, 0));
+    expect(exportNodeCode(graph, [])).toContain(`// Layer 2 covers the outputs behind it. For a background, move this Output to Layer 3.\n$: s("#222")`);
   });
 
   it("exports the connected layers in order with an isolated Output in between", () => {

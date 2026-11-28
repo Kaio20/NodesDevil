@@ -19,6 +19,7 @@
 import { describe, it, expect } from "vitest";
 import { makeTile, renderTile, renderTiles, withRenderer, readPixel, W, H } from "./webgl-test-helpers";
 import { flushWarnings, clearWarnings } from "./warnings";
+import type { TileSource } from "./renderer-interface";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -38,6 +39,37 @@ it("multiplies the luma key by the source image's existing alpha", () => {
   const source = { kind: 'text' as const, canvas: solidCanvas("rgba(128, 128, 128, 0.5)") };
   const [, , , alpha] = readPixel(renderTile(makeTile({ source, lumaToAlpha: "black" })), 50, 50);
   expect(alpha).toBe(64);
+});
+
+it("samples completed frames at different offsets and reuses the oldest snapshot", () => {
+  withRenderer((renderer, canvas) => {
+    const draw = (source: TileSource) => {
+      renderer.beginFrame();
+      renderer.drawTile(makeTile({ source }));
+      renderer.endFrame();
+      return readPixel(canvas, 50, 50);
+    };
+    const delayed = { kind: "pattern", name: "prev:3" } as const;
+
+    expect(draw(delayed)).toEqual([0, 0, 0, 0]);
+    draw({ kind: "color", r: 1, g: 0, b: 0 });
+    renderer.captureAll();
+    draw({ kind: "color", r: 0, g: 1, b: 0 });
+    renderer.captureAll();
+    expect(draw(delayed)).toEqual([0, 0, 0, 0]);
+    draw({ kind: "color", r: 0, g: 0, b: 1 });
+    renderer.captureAll();
+
+    expect(draw(delayed)).toEqual([255, 0, 0, 255]);
+    expect(draw({ kind: "pattern", name: "prev" })).toEqual([0, 0, 255, 255]);
+    draw({ kind: "color", r: 1, g: 1, b: 0 });
+    renderer.captureAll();
+    expect(draw(delayed)).toEqual([0, 255, 0, 255]);
+    expect(draw({ kind: "pattern", name: "prev" })).toEqual([255, 255, 0, 255]);
+
+    renderer.resize(W, H);
+    expect(draw(delayed)).toEqual([0, 0, 0, 0]);
+  });
 });
 
 // ---------------------------------------------------------------------------

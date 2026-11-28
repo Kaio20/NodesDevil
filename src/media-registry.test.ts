@@ -259,6 +259,7 @@ describe("media registry", () => {
       expect(renamed, "entry should exist under new name").toBeDefined();
       expect(renamed!.downloading, "downloading should be false after fetch completes").toBe(false);
       expect(renamed!.url).toBe("http://localhost:3456/videos/renametest1.mp4");
+      expect(renamed!.originalUrl).toBe("https://youtube.com/watch?v=renametest1");
       expect(resolveMedia(originalName)).toBeUndefined();
     } finally {
       vi.unstubAllGlobals();
@@ -679,12 +680,13 @@ describe("uploadToServer", () => {
 
   it("updates entry.url and clears uploading on successful load", async () => {
     const entry = addMedia("blob:fake", "successvid");
-    const file = new File(["data"], "successvid.mp4");
+    const file = new File(["data"], "original clip.mp4");
     const p = uploadToServer(entry.name, file);
     MockXHR.instance!.simulateLoad(200, JSON.stringify({ url: "http://localhost:3456/videos/successvid.mp4", ready: true }));
     await p;
     const e = getAllEntries().find(x => x.name === "successvid")!;
     expect(e.url).toBe("http://localhost:3456/videos/successvid.mp4");
+    expect(e.originalFileName).toBe("original clip.mp4");
     expect(e.uploading).toBeFalsy();
     expect(e.uploadProgress).toBeUndefined();
   });

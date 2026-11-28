@@ -47,6 +47,38 @@ export const EFFECT_FIELDS: ReadonlySet<string> = new Set([
   'croph',
 ]);
 
+// Image stages in source-to-output order. The shader walks the UV stages
+// backwards, from the output coordinate to the source crop, before sampling.
+// Grey and hue share a shader stage but occupy separate fields within it.
+const effectStages = [
+  [['cropx', 'cropy', 'cropw', 'croph']],
+  [['smear', 'smearJitter']],
+  [['pixelate']],
+  [['modSrc']],
+  [['barrel']],
+  [['brightness']],
+  [['contrast']],
+  [['grey'], ['huerot'], ['tintStrength']],
+  [['lumaToAlpha']],
+  [['colorRamp']],
+  [['matteSrc']],
+  [['vignette']],
+];
+
+const effectAliases = new Map([
+  ['crop', 'cropx'], ['cropStack', 'cropx'], ['scroll', 'cropx'],
+  ['blur', 'smear'], ['dilate', 'smear'], ['erode', 'smear'],
+  ['modulate', 'modSrc'], ['matte', 'matteSrc'],
+]);
+
+const bakeBefore = new Map(effectStages.flatMap((stage, index) => stage.map(fields => [
+  fields[0], [...fields, ...effectStages.slice(index + 1).flat(2)],
+] as const)));
+
+export function fieldsToBakeBefore(method: string): readonly string[] | undefined {
+  return bakeBefore.get(effectAliases.get(method) ?? method);
+}
+
 /** One baked effect pass: the FBO it renders into and the effect fields applied. */
 export interface BakeSegment {
   name: string;

@@ -240,7 +240,7 @@ function frame() {
   fftUpdateFrame();
 
   frameRenderer.render(evalController.screens, evalController.namedScreens, t, cps, cycle, rafAbsNow);
-  projection.present(canvas);
+  projection.presentOutput(canvas);
 
   // Test hook: expose the live loop's current frame coordinates so a capture
   // harness can phase-sample the running render (re-render the exact live cycle
@@ -258,8 +258,12 @@ function frame() {
   );
 
   flushWarnings();
-  if (!nodeEditor.isMovingGraph) {
-    previews.draw(nodeEditor.previewGraph, () => nodeEditor.visiblePreviews(), rafAbsNow, cycle, cps, previewTime, canvas.width / canvas.height, nodeEditor.previewNode);
+  const graph = nodeEditor.previewGraph;
+  const ratio = canvas.width / canvas.height;
+  const projected = projection.previewVisible ? projection.selectedPreview(nodeEditor.selectedPreview(graph), ratio) : undefined;
+  if (projected || !nodeEditor.isMovingGraph) {
+    previews.draw(graph, () => nodeEditor.isMovingGraph ? [] : nodeEditor.visiblePreviews(), rafAbsNow, cycle, cps, previewTime,
+      ratio, nodeEditor.previewNode, projected, nodeEditor.previewTrimFrame);
   }
 }
 document.addEventListener("visibilitychange", scheduleFrame);
@@ -280,7 +284,7 @@ document.addEventListener("visibilitychange", scheduleFrame);
   const wall = wallMs ?? performance.now();
   nodeTransport.advance(cycle, cps, wall);
   frameRenderer.render(evalController.screens, evalController.namedScreens, t, cps, cycle, wall);
-  projection.present(canvas);
+  projection.presentOutput(canvas);
 };
 
 // --- URL state ---

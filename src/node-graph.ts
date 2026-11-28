@@ -2,7 +2,7 @@ import { defaultGradient, maxGradientStops, rgbInterpolations, type Gradient } f
 import { whiteColor, type ColorValue } from "./color-value";
 import { colorPatternTokens } from "./node-color-pattern";
 import { blendModes, fitModes } from "./renderer-interface";
-import { CYCLES_PER_SECOND } from "./config";
+import { CYCLES_PER_SECOND, MAX_FRAME_HISTORY } from "./config";
 
 export type ValueType = "visual" | "textLayer" | "number" | "text" | "boolean" | "color";
 export type Literal = string | number | boolean | ColorValue | readonly RampStop[];
@@ -266,21 +266,9 @@ export const catalog = {
       { id: "clipPerCycle", label: "Alternate", aliases: ["One Video per Cycle"], help: "Play one entry per cycle in list order." },
     ],
   },
-  texture: { label: "Texture", help: "Choose an image from My textures, a texture pack, or an imported folder.", category: "Sources", inputs: [], output: "visual" },
-  testCard: { label: "Test Card", help: "Generate the built-in test image to check the output and preview effects.", category: "Sources", inputs: [], output: "visual" },
-  constant: {
-    label: "Constant", category: "Sources", inputs: [],
-    modes: [
-      { id: "number", label: "Float", help: "Supply a fixed number.", inputs: [number("value", "Value", 0)] },
-      { id: "text", label: "String", help: "Supply a fixed string.", inputs: [text("value", "Value", "")] },
-      { id: "boolean", label: "Boolean", help: "Supply a fixed on/off value.", inputs: [boolean("value", "Value", false)] },
-    ],
-  },
-  screen: { label: "Media Pattern", reference: ["screen", "s"], category: "Sources", inputs: [text("pattern", "Pattern", "testcard")], output: "visual" },
-  previousFrame: { label: "Previous Frame", aliases: ["Prev", "Feedback"], category: "Sources", inputs: [], output: "visual",
-    help: "Read the previous frame of the full output with `s(\"prev\")`. Connect it to effects and back to Output for feedback. Run to see it in Output." },
-  qr: { label: "QR Code", reference: ["qr"], category: "Sources", inputs: [text("payload", "Payload", "https://picodevil.com")], output: "visual" },
-  vignette: { label: "Vignette", reference: ["vignette"], category: "Sources", inputs: [number("value", "Amount", 1)], output: "visual" },
+  texture: { label: "Texture", help: "Starts with the built-in test image. Choose an image from My textures, a texture pack, or an imported folder.", category: "Sources", inputs: [], output: "visual" },
+  testCard: { label: "Test Card", help: "Generate the built-in test image to check the output and preview effects.", category: "Sources", inputs: [], output: "visual", hidden: true },
+  screen: { label: "Media Pattern", reference: ["screen", "s"], category: "Sources", inputs: [text("pattern", "Pattern", "testcard")], output: "visual", hidden: true },
   color: {
     label: "Color", reference: ["color"], category: "Sources", inputs: [], output: "color",
     help: "Pick a color with opacity, or switch to Pattern to sequence colors. Connect it to a Color input or render it as a solid image.",
@@ -289,6 +277,19 @@ export const catalog = {
       { id: "pattern", label: "Pattern", help: "Sequence Color inputs in equal steps within a cycle." },
     ],
   },
+  constant: {
+    label: "Constant", category: "Sources", inputs: [],
+    modes: [
+      { id: "number", label: "Float", help: "Supply a fixed number.", inputs: [number("value", "Value", 0)] },
+      { id: "text", label: "String", help: "Supply a fixed string.", inputs: [text("value", "Value", "")] },
+      { id: "boolean", label: "Boolean", help: "Supply a fixed on/off value.", inputs: [boolean("value", "Value", false)] },
+    ],
+  },
+  previousFrame: { label: "Previous Frame", aliases: ["Prev", "Feedback"], category: "Sources",
+    inputs: [number("framesAgo", "Frames Ago", 1, 1)], output: "visual",
+    help: `Read the full output from 1 to ${MAX_FRAME_HISTORY} rendered frames ago. Connect it to effects and back to Output for feedback. Run to see it in Output.` },
+  qr: { label: "QR Code", reference: ["qr"], category: "Sources", inputs: [text("payload", "Payload", "https://picodevil.com")], output: "visual" },
+  vignette: { label: "Vignette", reference: ["vignette"], category: "Sources", inputs: [number("value", "Amount", 1)], output: "visual" },
   colorRamp: {
     label: "Color Ramp", category: "Image", inputs: [unitInterval(number("factor", "Factor", 0.5)), { ...imageInput, optional: true }],
     output: "visual", outputLabel: "Image", extraOutputs: [{ id: "alpha", label: "Alpha", type: "number" }, { id: "mask", label: "Mask", type: "number" }],
@@ -487,7 +488,7 @@ export const catalog = {
     label: "Create Variable", category: "Variables", inputs: [],
     help: "Name a variable and choose its type to make it available to Get and Set nodes.",
   },
-  output: { label: "Output", help: "Send an image to the final composition. Layer 1 is at the back. Higher layers are drawn over it.", category: "Output", inputs: [imageInput] },
+  output: { label: "Output", help: "Send an image to the final composition. Layer 1 is in front, with Layer 2 directly behind it.", category: "Output", inputs: [imageInput] },
   junction: { label: "Junction", category: "Routing", inputs: [], hidden: true },
   cableEnd: { label: "Loose cable end", category: "Routing", inputs: [], hidden: true },
 } satisfies Record<string, NodeDefinition>;
@@ -537,9 +538,9 @@ export function makeNode(kind: NodeKind, x: number, y: number, data: Record<stri
 }
 
 export function starterGraph(): Graph {
-  const card = makeNode("testCard", 64, 96);
+  const texture = makeNode("texture", 64, 96);
   const output = makeNode("output", 330, 96);
-  return { nodes: [card, output], edges: [{ from: card.id, to: output.id, input: "image" }], variables: [], tempoRate: DEFAULT_TIME_RATE };
+  return { nodes: [texture, output], edges: [{ from: texture.id, to: output.id, input: "image" }], variables: [], tempoRate: DEFAULT_TIME_RATE };
 }
 
 export function definition(kind: NodeKind): NodeDefinition {
@@ -590,6 +591,11 @@ function sourceEdge(graph: Graph, edge: GraphEdge | undefined): GraphEdge | unde
 
 export function hasConnectedInput(graph: Graph, id: string, input: string) {
   return Boolean(sourceEdge(graph, graph.edges.find(edge => edge.to === id && edge.input === input)));
+}
+
+/** Number layers from front to back. Graph nodes are stored in draw order. */
+export function outputNodesInLayerOrder(graph: Graph): GraphNode[] {
+  return graph.nodes.filter(node => node.kind === "output").reverse();
 }
 
 /** Keep partially wired Outputs eligible for validation when another Output has a source. */

@@ -12,7 +12,7 @@ import { fft, previewFft } from "./fft-audio";
 import { isTexture, resolveMedia, resolveMediaId } from "./media-registry";
 import { resolveUrl } from "./server-config";
 import { catalogTexture } from "./texture-library";
-import { CYCLES_PER_SECOND, getRuntimeCps, setRuntimeCps } from "./config";
+import { CYCLES_PER_SECOND, getRuntimeCps, MAX_SOURCES_PER_FRAME, setRuntimeCps } from "./config";
 import { createMetrics } from "./frame-metrics";
 import { FrameRenderer } from "./renderer";
 import { WebGLRenderer } from "./webgl-renderer";
@@ -21,13 +21,13 @@ import { hashStr, withLayoutCounter } from "./layout-counter";
 import { collectScreens, getNamedScreenIndices, nextAutoRenderName, registerAutoHidden, resetRegistry, restoreRegistry, snapshotRegistry } from "./pattern-registry";
 import { acceptsPixelField, expressionInputType, expressionOperations, fftBands, graphTempoRate, graphTimeUpdates, inputsFor, isFontVariation, isPixelOutput, isRenderable, isVariableSetter, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputType, pitchClasses, playbackCycles, previewType, rampInterpolation, rampStops, sequenceCyclesId, signalGraph, testCardStrips, variableFor, VIDEO_TEST_CARD, type Band, type Graph, type GraphEdge, type GraphNode, type Literal } from "./node-graph";
 import { gradientSampler, type Gradient } from "./gradient";
-import { colorRamp } from "./effects-controls";
+import { renderBeforeEffect } from "./effects-controls";
 import { clampUnit, colorCss, colorFromCss, colorHex, isColorValue, rgbFromHex, rgbHex, whiteColor, type ColorValue } from "./color-value";
 import type { PixelExpression, PixelOperator, PixelRaster } from "./pixel-field";
 import { index, indexCycle } from "./index-patterns";
 import "./shuffle-stack";
 import { NodeMotions, NodeTime, NodeTransport, wrapCycle } from "./node-transport";
-import { nodeVideoPattern } from "./node-video";
+import { nodeVideoPattern, videoDuration } from "./node-video";
 
 export function mediaUrl(name: string, base: string): string {
   const entry = resolveMedia(name);
@@ -35,7 +35,7 @@ export function mediaUrl(name: string, base: string): string {
 }
 
 function call(pattern: Pattern, method: string, ...args: unknown[]): Pattern {
-  return pattern[method](...args);
+  return renderBeforeEffect(pattern, method)[method](...args);
 }
 
 function makeTestCard(): Pattern {
@@ -347,7 +347,7 @@ function buildNode(
     case "convert": return convertValue(mode, input[modeFor(node)!.inputs![0].id]);
     case "previousFrame":
       if (preview) throw new Error(scenePreviewMessage);
-      return s("prev") as Pattern;
+      return s(reify(input.framesAgo).withValue((value: unknown) => ["prev", value])) as Pattern;
     case "screen": {
       const expression = input.pattern instanceof Pattern ? input.pattern : String(input.pattern);
       if (preview && typeof expression === "string" && sceneSource.test(expression)) throw new Error(scenePreviewMessage);
@@ -415,7 +415,7 @@ function buildNode(
       }
       if (output !== "alpha") {
         const result = factor instanceof PixelField ? fieldImage(factor, ramp)
-          : image ? call(colorRamp(ramp, image), "render")
+          : image ? call(call(image, "colorRamp", ramp), "render")
           : ramp.fmap((gradient: Gradient) => ({ _type: "gradient", gradient }));
         return output === "mask" ? imageField(result, "alpha") : result;
       }
@@ -593,11 +593,31 @@ function buildNode(
   }
 }
 
-function previewKey(target: PreviewTarget) { return JSON.stringify([target.id, Boolean(target.showRamp)]); }
+function previewKey(target: PreviewTarget) {
+  return JSON.stringify([target.id, target.sourceDuration ? "sourceDuration" : target.showRamp ? "ramp" : "value"]);
+}
+
+function sourceVideoDuration(signal: Value, cycle: number) {
+  if (!(signal instanceof Pattern)) return "";
+  let events;
+  try { events = signal.queryArc(cycle, cycle); }
+  catch { return ""; }
+  const sources = new Set<string>();
+  const lengths = new Set<string>();
+  for (const { value } of events) {
+    if (value?._type !== "video" || typeof value.src !== "string" || sources.has(value.src)) continue;
+    sources.add(value.src);
+    const duration = videoDuration(value.src);
+    if (typeof duration === "number") lengths.add(`${Number(duration.toFixed(2))} s`);
+    if (sources.size >= MAX_SOURCES_PER_FRAME) break;
+  }
+  return [...lengths].join(" / ");
+}
 
 function registerGraph(
   draft: Graph, targets?: readonly PreviewTarget[], transport?: NodeTransport,
   motions = new NodeMotions(new NodeTime(graphTempoRate(draft), 0, graphTimeUpdates(draft))),
+  trimFrame?: TrimFramePreview,
 ) {
   const graph = signalGraph(draft);
   const outputs = outputNodesForEvaluation(draft);
@@ -613,6 +633,7 @@ function registerGraph(
     for (const target of targets) {
       const { id } = target;
       const key = previewKey(target);
+      if (previews.has(key)) continue;
       const node = graph.nodes.find(item => item.id === id);
       if (!node) continue;
       if (node.kind === "output" && !outputs.includes(node)) {
@@ -620,10 +641,24 @@ function registerGraph(
         continue;
       }
       try {
+        if (target.sourceDuration) {
+          const source = graph.edges.find(edge => edge.to === id && edge.input === "image");
+          previews.set(key, source ? { value: read(source.from, source.output) } : { empty: true });
+          continue;
+        }
         const value = read(id, target.showRamp ? rampPreview : undefined);
         if (value instanceof PixelField || (!target.showRamp && isRenderable(previewType(graph, node)))) {
           const layer = `__auto_preview_${id}`;
-          registerAutoHidden(layer, value instanceof PixelField ? fieldRaster(value) : value as Pattern);
+          let image = value instanceof PixelField ? fieldRaster(value) : value as Pattern;
+          if (trimFrame?.id === id && node.kind === "videoTrim") {
+            const { boundary, position } = trimFrame;
+            image = image.withValue((event: any) => {
+              if (event?._type !== "video") return event;
+              const frame = position ?? event[boundary] ?? (boundary === "begin" ? 0 : 1);
+              return { ...event, begin: frame, end: frame, speed: 0, sync: undefined, rolling: undefined };
+            });
+          }
+          registerAutoHidden(layer, image);
           previews.set(key, { layer });
         } else previews.set(key, { value, elapsed: node.kind === "time" });
       } catch (error) {
@@ -638,11 +673,11 @@ function registerGraph(
   return { tempo: tempo as number | Pattern, previews, motions };
 }
 
-function compile(draft: Graph, targets?: readonly PreviewTarget[], transport?: NodeTransport, motions?: NodeMotions) {
+function compile(draft: Graph, targets?: readonly PreviewTarget[], transport?: NodeTransport, motions?: NodeMotions, trimFrame?: TrimFramePreview) {
   const previous = snapshotRegistry();
   resetRegistry();
   try {
-    const result = registerGraph(draft, targets, transport, motions);
+    const result = registerGraph(draft, targets, transport, motions, trimFrame);
     const screens = collectScreens();
     const namedScreens = getNamedScreenIndices();
     return { ...result, screens, namedScreens, registry: snapshotRegistry() };
@@ -661,10 +696,17 @@ export interface PreviewTarget {
   canvas?: HTMLCanvasElement;
   status: HTMLElement;
   samples: number[];
+  sourceDuration?: true;
   timeHistory?: { revision: number; samples: { wall: number; value: number }[] };
   gradient?: Gradient;
   showRamp?: (gradient?: Gradient) => void;
   color?: string;
+}
+
+export interface TrimFramePreview {
+  id: string;
+  boundary: "begin" | "end";
+  position?: number;
 }
 
 export class NodePreviews {
@@ -682,15 +724,17 @@ export class NodePreviews {
   private idleSince = 0;
   private unavailable = false;
 
-  draw(graph: Graph, visibleTargets: () => PreviewTarget[], now: number, cycle: number, cps: number, time: NodeTime, ratio: number, priority?: string) {
+  draw(graph: Graph, visibleTargets: () => PreviewTarget[], now: number, cycle: number, cps: number, time: NodeTime, ratio: number,
+    priority?: string, pinned?: PreviewTarget, trimFrame?: TrimFramePreview) {
     if (now < this.nextFrame) return;
     this.nextFrame = now + 1000 / 15;
     const visible = visibleTargets();
     const focused = priority ?? this.priority;
     this.priority = priority;
     const preferred = focused ? visible.filter(target => target.id === focused) : [];
-    const targets = preferred.length ? visible.filter(target => target.id !== focused) : visible;
-    if (!visible.length) {
+    if (pinned) preferred.unshift(pinned);
+    const targets = focused ? visible.filter(target => target.id !== focused) : visible;
+    if (!visible.length && !pinned) {
       this.idleSince ||= now;
       if (this.renderer && now - this.idleSince > 5000) this.dispose();
       this.result = undefined;
@@ -703,7 +747,7 @@ export class NodePreviews {
     const rotating = [...targets.slice(start), ...targets.slice(0, start)];
     const batch = preferred.concat(rotating.slice(0, budget));
     this.nextBatch = start + (targets.length > budget ? budget : 1);
-    const signature = batch.map(previewKey).join(",");
+    const signature = JSON.stringify([[...new Set(batch.map(previewKey))], trimFrame]);
     if (!this.result || cycle < this.transport.position) {
       this.transport.reset(now);
       this.result = undefined;
@@ -712,7 +756,7 @@ export class NodePreviews {
     if (!this.result || this.graph !== graph || this.signature !== signature) {
       this.graph = graph;
       this.signature = signature;
-      this.result = compile(graph, batch, this.transport, new NodeMotions(time, this.result?.motions, cycle));
+      this.result = compile(graph, batch, this.transport, new NodeMotions(time, this.result?.motions, cycle), trimFrame);
     }
     const result = this.result;
     result.motions.advance(cycle);
@@ -728,7 +772,9 @@ export class NodePreviews {
       }
       for (const target of batch) this.drawTarget(target, result.previews.get(previewKey(target)), cycle, now, time);
     } catch (error) {
-      for (const target of batch) target.status.textContent = error instanceof Error ? error.message : String(error);
+      for (const target of batch) {
+        target.status.textContent = target.sourceDuration ? "" : error instanceof Error ? error.message : String(error);
+      }
     } finally {
       setRuntimeCps(previousCps);
       restoreRegistry(registry);
@@ -766,6 +812,11 @@ export class NodePreviews {
 
   private drawTarget(target: PreviewTarget, preview: PreviewValue | undefined, cycle: number, now: number, time: NodeTime) {
     if (!preview) return;
+    if (target.sourceDuration) {
+      const label = "value" in preview ? sourceVideoDuration(preview.value, cycle) : "";
+      if (target.status.textContent !== label) target.status.textContent = label;
+      return;
+    }
     if ("empty" in preview) {
       if (target.canvas) target.canvas.hidden = true;
       target.status.textContent = "";

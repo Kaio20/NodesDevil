@@ -4,6 +4,7 @@ import { mini } from "@strudel/mini";
 import { warn } from "./warnings";
 import { resolveMedia } from "./media-registry";
 import { isNamedPattern } from "./pattern-registry";
+import { normalizeFrameOffset } from "./config";
 
 const VIDEO_EXTS = new Set(["mp4", "webm", "mov", "mkv", "avi", "ogv"]);
 const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "gif", "webp", "svg", "avif"]);
@@ -36,6 +37,7 @@ function classifyToken(v: string): object {
  * Use `s("name")` to reference a named pattern's offscreen framebuffer as a pixel source.
  * `s("all")` captures the canvas composite at that point in the frame for mid-frame effects.
  * `s("prev")` references the previous frame's full composited output (feedback effects).
+ * `s("prev:4")` reads the composited output from four rendered frames ago.
  * @example
  * // registry-named video or image
  * $: s("myclip")
@@ -92,6 +94,10 @@ export function screen(pat: string | Pattern): Pattern {
         // mini() parses "name:begin:end" into [name, begin, end]
         if (Array.isArray(v)) {
           const [name, ...rest] = v as [string, ...unknown[]];
+          if (name === "prev") {
+            const frames = normalizeFrameOffset(rest[0]);
+            return { _type: "pattern", src: frames === 1 ? "prev" : `prev:${frames}` };
+          }
           if (name === 'text') {
             const textContent = rest.map(String).join(':').replace(/_/g, ' ');
             return { _type: 'text', text: textContent };

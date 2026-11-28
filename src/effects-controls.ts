@@ -5,7 +5,7 @@
 import { Pattern, reify } from "@strudel/core";
 import { createMixParam } from "./create-mix-param";
 import { nextAutoModName, nextAutoRenderName, registerAutoHidden } from "./pattern-registry";
-import { splitEffects } from "./effect-fields";
+import { fieldsToBakeBefore, splitEffects } from "./effect-fields";
 
 const PatternProto = Pattern.prototype as any;
 
@@ -542,6 +542,19 @@ PatternProto.mattespace = function (value: any) {
   return _matteSpace(value, this);
 };
 
+function bakeEffects(pattern: Pattern, fields?: readonly string[]): Pattern {
+  // Mint a stable FBO name at construction; the renderer expands the pass on demand.
+  const name = nextAutoRenderName();
+  return pattern.withValue((v: any) => {
+    if (!v || typeof v !== "object") return v;
+    if (fields && !fields.some(field => v[field] !== undefined)) return v;
+    const { effects, rest } = splitEffects(v);
+    const segments = Array.isArray(rest._bakeSegments) ? rest._bakeSegments.slice() : [];
+    segments.push({ name, effects });
+    return { ...rest, _bakeSegments: segments };
+  });
+}
+
 /**
  * Bakes the effect chain so far into a hidden framebuffer and returns a pattern
  * that samples it — a genuine resampling boundary. Everything before `.render()`
@@ -587,19 +600,16 @@ PatternProto.mattespace = function (value: any) {
  * $: s("clip.mp4").w(.5).h(.5).render().smear(0, 40)
  */
 PatternProto.render = function () {
-  // Meta-effect: snapshot the effect fields accumulated so far into a bake
-  // segment (rendered into its own intermediate FBO at draw time) and clear
-  // them, so effects after this call form a fresh pass. Non-effect fields
-  // (source, playback, geometry, crop, alpha, blend) are left untouched on the
-  // one value — which is why they stay transparent to `.render()` ordering.
-  // The FBO name is minted per call site (stable across re-evals) at
-  // construction; the layer itself is expanded lazily by the renderer.
-  const name = nextAutoRenderName();
-  return this.withValue((v: any) => {
-    if (!v || typeof v !== "object") return v;
-    const { effects, rest } = splitEffects(v);
-    const segments = Array.isArray(rest._bakeSegments) ? rest._bakeSegments.slice() : [];
-    segments.push({ name, effects });
-    return { ...rest, _bakeSegments: segments };
-  });
+  return bakeEffects(this);
+};
+
+// Used by node execution and exported graphs. A mixed pattern can require an
+// intermediate pass for some tiles while the others still draw in one pass.
+export function renderBeforeEffect(pattern: Pattern, method: string): Pattern {
+  const fields = fieldsToBakeBefore(method);
+  return fields ? bakeEffects(pattern, fields) : pattern;
+}
+
+PatternProto.renderBeforeEffect = function (method: string) {
+  return renderBeforeEffect(this, method);
 };

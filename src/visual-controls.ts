@@ -461,6 +461,8 @@ export const begin = createMixParam("begin");
  */
 export const end = createMixParam("end");
 
+const _durMix = createMixParam("_dur");
+
 /**
  * Sets the duration of video playback relative to begin position (0–1).
  * Computes end = begin + value. Alias: .dur()
@@ -475,8 +477,6 @@ export const end = createMixParam("end");
  * $: video("clip.mp4").dur(0.1)
  *
  */
-const _durMix = createMixParam("_dur");
-
 PatternProto.duration = function (value: any) {
   return _durMix(value, this).withValue((v: any) => {
     if (v._dur == null) return v;
@@ -488,6 +488,8 @@ PatternProto.duration = function (value: any) {
   });
 };
 PatternProto.dur = PatternProto.duration;
+
+const _scrubMix = createMixParam("_scrub");
 
 /**
  * Freezes the video at a given position within the existing begin/end range.
@@ -511,8 +513,6 @@ PatternProto.dur = PatternProto.duration;
  * $: video("clip.mp4").chop(8).scrub(sine)
  *
  */
-const _scrubMix = createMixParam("_scrub");
-
 PatternProto.scrub = function (value: any) {
   return _scrubMix(value, this).withValue((v: any) => {
     const scrubVal = v._scrub ?? 0;

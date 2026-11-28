@@ -91,6 +91,30 @@ it("inserts the chosen fixed dropdown option from the node search", async () => 
   }
 });
 
+it("adds Previous Frame by its feedback alias and resizes an Arrange sequence", async () => {
+  const editor = mountEditor({ nodes: [], edges: [], variables: [] });
+  try {
+    const addNode = page.getByRole("button", { name: "Add Node" });
+    const search = page.getByRole("searchbox", { name: "Search nodes" });
+    await addNode.click();
+    await search.fill("feedback");
+    await page.getByRole("button", { name: "Previous Frame", exact: true }).click();
+    expect(editor.graph.nodes.at(-1)?.kind).toBe("previousFrame");
+
+    await addNode.click();
+    await search.fill("arrange");
+    await page.getByRole("button", { name: "Sequence · Arrange", exact: true }).click();
+    expect(editor.graph.nodes.at(-1)).toMatchObject({ kind: "sequence", data: { mode: "arrange" } });
+    await page.getByRole("button", { name: "Add image", exact: true }).click();
+    await expect.element(page.getByRole("spinbutton", { name: "Cycles 2" })).toBeVisible();
+    await page.getByRole("button", { name: "Remove last image", exact: true }).click();
+    expect(editor.graph.nodes.at(-1)?.data.inputCount).toBe(1);
+    await expect.element(page.getByRole("spinbutton", { name: "Cycles 2" })).not.toBeInTheDocument();
+  } finally {
+    editor.host.remove();
+  }
+});
+
 it("creates a typed variable from an input drag and preserves an existing source", async () => {
   const opacity = makeNode("alpha", 460, 90);
   const image = makeNode("testCard", 30, 270);

@@ -57,6 +57,18 @@ Find **Color Ramp** under **Image**. Use **+** or double-click the gradient stri
 
 Connect an **Image** to colorize it. Shadows use the left side of the ramp, highlights use the right, and each pixel's opacity is multiplied by the corresponding ramp opacity. With **Image** empty, the ramp spans the width of the canvas. Connect a pixel field to **Factor** to look up the ramp at each pixel. **Alpha** gives the opacity sampled at **Factor**, with 0 at the left edge and 1 at the right. **Mask** gives the rendered ramp's opacity per pixel.
 
+## Feedback and effect passes in the node graph
+
+Add **Previous Frame** under **Sources** to read the last live output. Connect it through **Scale** and **Opacity** to an **Output** for a feedback trail. Layer a second Output with your live source over it to feed new material into the trail. Select **Run** and watch the live output. **Echo** makes time-shifted copies of its own input with progressively lower opacity.
+
+Use **Bake Effects** between two passes of an effect such as **Barrel**. It bakes the first pass per tile, so the second pass has its own image to sample. **Crop** sets a rectangle inside the input image. Its X and Y are the center of the crop. Negative width or height mirrors that axis.
+
+## Sequencing and trimming video in the node graph
+
+Use **Video Trim** to set the clip's begin and end fractions or its begin and duration. Connect a **Waveform** or **Number Pattern** to **Scrub** to scan through the current trim. **Fit Playback** can fill the input event or span a given number of cycles once the clip duration is available. For a beat-synced sequence, use **Split** or **Alternate** on the Video source.
+
+**Sequence** plays connected images in order. Use **Split Cycle** to fit them into one cycle, **Alternate Cycles** to give each image a cycle, or **Arrange** to enter a length for each image. Use **+** to add rows. For simultaneous layouts, connect **Index** to **Circle Layout** or to **Grid** in **Auto Layout** mode.
+
 ## Projection calibration
 
 Select **Projection** to show the calibration preview and **Open Output** to open the live output window. Drag a corner to move it individually. Hold **Shift** while dragging a corner to scale the entire projection proportionally around the opposite corner. Drag anywhere along an edge to move its two corners together. Use the arrow keys on a focused corner or edge for small adjustments, hold **Shift** with the arrow keys for larger steps, or press **Escape** to cancel a drag.

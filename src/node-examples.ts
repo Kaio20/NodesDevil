@@ -35,7 +35,7 @@ export function createExampleGraph(name: ExampleName): Graph {
       const rotate = add("rotate", 4, 0, {}, { image: scroll, value: turns });
       const size = signal("lerp", 4, 1, number(3, 1, "<1.5 2.5>/4"));
       output(6, 0, add("scale", 5, 0, {}, { image: rotate, value: size }));
-      const feedback = image("scale", 4, 2, media(3, 2, "prev"), { value: 0.95 });
+      const feedback = image("scale", 4, 2, add("previousFrame", 3, 2), { value: 0.95 });
       output(7, 2, image("alpha", 6, 2, image("barrel", 5, 2, feedback, { value: 0.01 }), { value: 0.9 }));
       break;
     }
@@ -78,7 +78,7 @@ export function createExampleGraph(name: ExampleName): Graph {
       const tiled = image("fit", 3, 0, smallText, { mode: "tile" });
       const rotation = add("rotate", 4, 0, {}, { image: tiled, value: turns });
       output(6, 0, image("scale", 5, 0, rotation, { value: 2 }));
-      const feedback = image("alpha", 4, 1, media(3, 1, "prev"), { value: 0.9975 });
+      const feedback = image("alpha", 4, 1, add("previousFrame", 3, 1), { value: 0.9975 });
       const pixels = image("pixelate", 5, 1, feedback, { value: 8 });
       const hue = rate("fast", 5, 2, number(4, 2, "-.01 .01"), 10);
       output(7, 1, add("hue", 6, 1, {}, { image: pixels, value: hue }));
@@ -102,7 +102,7 @@ export function createExampleGraph(name: ExampleName): Graph {
       break;
     }
     case "colour grids (flashing)": {
-      output(1, 0, media(0, 0, "prev"));
+      output(1, 0, add("previousFrame", 0, 0));
       const colors = media(0, 1, "<#f00 #0f0 #00f prev>,<white black ~>");
       // The original samples grid size before shifting and stacking events.
       const count = number(0, 2, "<1 3 4 11 32>");

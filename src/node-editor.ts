@@ -1,6 +1,6 @@
 import {
   cableInput, cableType, definition, expressionInputType, fftBands, fontAxes, fontAxisFor, graphTempoRate, graphTimeUpdates, hasConnectedInput, inputType, inputsFor, insertNodeOnEdge, isCablePoint, isPixelOutput, isRenderable, isVariableSetter, keepCompatibleEdges, listInputCount, listInputId, makeNode, MAX_LIST_INPUTS, migrateTempo, MIN_GRAPH_ZOOM, modeFor, nodeKinds, outputsFor, outputType,
-  previewType, pruneRoutingNodes, rampInterpolation, rampStops, valueTypes, variableFor, VIDEO_TEST_CARD, withConvertedEdge, withEdge, type Graph, type GraphEdge, type GraphNode,
+  previewType, pruneRoutingNodes, rampInterpolation, rampStops, sequenceCyclesId, valueTypes, variableFor, VIDEO_TEST_CARD, withConvertedEdge, withEdge, type Graph, type GraphEdge, type GraphNode,
   type Literal, type NodeDrop, type NodeMode, type ValueType,
 } from "./node-graph";
 import { NodeInputError, type PreviewTarget } from "./node-runtime";
@@ -52,8 +52,9 @@ const categoryIcons: Record<string, string> = {
   Layout: "grid-four", Image: "image", Text: "text-t", Variables: "brackets-curly",
   Output: "monitor", Routing: "path",
 };
-const fftBandLabels = ["Volume", "Bass", "Mid", "Treble"];
-const fftBandDescriptions = ["Overall audio level.", "Energy in the lowest frequency band.", "Energy in the middle frequency band.", "Energy in the highest frequency band."];
+const fftBandLabels = ["Volume", "Bass", "Mid", "Treble", "Centroid", "Flatness", "Frequency Bin", "Chroma"];
+const fftBandDescriptions = ["Overall audio level.", "Energy in the lowest frequency band.", "Energy in the middle frequency band.", "Energy in the highest frequency band.",
+  "Where energy is concentrated across the spectrum.", "How noise-like the spectrum is.", "Energy in an individual frequency bin.", "Energy at a pitch class."];
 const fftBandChoices: SelectChoice[] = fftBands.map((band, index) => [band, fftBandLabels[index], fftBandDescriptions[index]]);
 
 function menuOptionLabel(value: string) {
@@ -175,13 +176,15 @@ function createNodeMenu(choices: MenuChoice[], choose: (drop: NodeDrop) => void)
       const nameScore = exactOperator ? 110 : terms.length ? Math.max(...choice.search.map(text => matchNode(terms, text))) : 0;
       const variants = terms.length ? choice.variants?.flatMap(variant => {
         const score = Math.max(...variant.search.map(text => matchNode(terms, text)));
-        return score > nameScore ? [{ name: variant.label, drop: variant.drop, category: choice.category, score }] : [];
+        const exactLabel = matchNode(terms, variant.search[0]) === 100;
+        return score > nameScore ? [{ name: variant.label, drop: variant.drop, category: choice.category, score, exactLabel }] : [];
       }) : undefined;
       if (variants?.length) return variants;
       const score = nameScore || (terms.length ? matchNode(terms, choice.category) / 4 : 0);
-      return !terms.length || score ? [{ name: choice.name, drop: choice.drop, category: choice.category, score }] : [];
+      const exactLabel = terms.length > 0 && matchNode(terms, choice.name) === 100;
+      return !terms.length || score ? [{ name: choice.name, drop: choice.drop, category: choice.category, score, exactLabel }] : [];
     });
-    if (query.length) matches.sort((a, b) => b.score - a.score);
+    if (query.length) matches.sort((a, b) => b.score - a.score || Number(b.exactLabel) - Number(a.exactLabel));
     for (const item of matches) {
       const row = button(item.name, () => choose(item.drop), "nd-menu-item");
       row.dataset.category = item.category;
@@ -953,6 +956,7 @@ export class NodeEditor {
       }
     }
     if (colorPattern && inputs[0]?.type === "color") body.append(this.renderListControls(node));
+    if (node.kind === "sequence") body.append(this.renderListControls(node));
     if (playbackPicker) {
       const controls = element("div", "nd-video-controls");
       controls.append(this.renderListControls(node), playbackPicker);
@@ -1084,8 +1088,8 @@ export class NodeEditor {
   }
 
   private renderListControls(node: GraphNode) {
-    const kind = node.kind === "video" || node.kind === "color" ? node.kind : "index";
-    const noun = kind === "index" ? "image" : kind;
+    const kind = node.kind === "video" || node.kind === "color" || node.kind === "sequence" ? node.kind : "index";
+    const noun = kind === "index" || kind === "sequence" ? "image" : kind;
     const count = (node: GraphNode) => kind === "color" ? inputsFor(this.graph, node).length : listInputCount(node);
     const controls = element("div", "nd-list-controls");
     const update = (delta: number) => {
@@ -1106,10 +1110,11 @@ export class NodeEditor {
           delete data.pattern;
         }
       }
-      if (delta < 0) delete data[input];
+      const removed = kind === "sequence" ? [input, sequenceCyclesId(inputCount)] : [input];
+      if (delta < 0) for (const id of removed) delete data[id];
       this.change({ ...this.graph,
         nodes: this.graph.nodes.map(item => item === current ? { ...item, data } : item),
-        edges: delta > 0 ? this.graph.edges : this.graph.edges.filter(edge => edge.to !== node.id || edge.input !== input),
+        edges: delta > 0 ? this.graph.edges : this.graph.edges.filter(edge => edge.to !== node.id || !removed.includes(edge.input)),
       });
       const keepRemoving = kind === "color" && delta < 0 && inputCount > 1;
       this.cards.get(node.id)?.querySelector<HTMLButtonElement>(keepRemoving ? ".nd-list-remove" : ".nd-list-add:not(:disabled), .nd-list-remove")?.focus();

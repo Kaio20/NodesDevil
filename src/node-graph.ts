@@ -17,7 +17,7 @@ export function listInputCount(node: GraphNode): number {
   return typeof count === "number" && Number.isFinite(count) ? Math.min(MAX_LIST_INPUTS, Math.max(1, Math.floor(count))) : 1;
 }
 
-export function listInputId(kind: "video" | "index" | "color", index: number): string {
+export function listInputId(kind: "video" | "index" | "color" | "sequence", index: number): string {
   if (kind === "video") return `clip-${index + 1}`;
   if (kind === "color") return `color-${index + 1}`;
   return index === 0 ? "image" : `image-${index + 1}`;
@@ -104,6 +104,17 @@ const effect = (label: string, reference: string, input?: Socket): NodeDefinitio
 });
 const signalInput = number("signal", "Signal", 0);
 const gridSize = [number("rows", "Rows", 2, 1), number("columns", "Columns", 2, 1)];
+const samplingSpace = { ...text("space", "Space", "uv"), choices: ["uv", "tile", "screen"] };
+const seedInput = axis("seed", "Seed");
+const sliceInputs = [number("value", "Slices", 4, 1), number("indices", "Index", 0, 1)];
+export const interpolationCurves = ["linear", "quad", "cubic", "quart", "quint", "sine", "expo", "circ", "back", "elastic", "bounce"];
+export const pitchClasses = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+export const sequenceCyclesId = (index: number) => `cycles-${index + 1}`;
+
+export function playbackCycles(value: unknown) {
+  const cycles = Number(value);
+  return Number.isFinite(cycles) && cycles > 0 ? cycles : 1;
+}
 
 const conversionColor: Socket = { id: "color", label: "Color", type: "color", default: whiteColor };
 const conversionBoolean = boolean("boolean", "Boolean", false);
@@ -266,6 +277,10 @@ export const catalog = {
     ],
   },
   screen: { label: "Media Pattern", reference: ["screen", "s"], category: "Sources", inputs: [text("pattern", "Pattern", "testcard")], output: "visual" },
+  previousFrame: { label: "Previous Frame", aliases: ["Prev", "Feedback"], category: "Sources", inputs: [], output: "visual",
+    help: "Read the previous frame of the full output with `s(\"prev\")`. Connect it to effects and back to Output for feedback. Run to see it in Output." },
+  qr: { label: "QR Code", reference: ["qr"], category: "Sources", inputs: [text("payload", "Payload", "https://picodevil.com")], output: "visual" },
+  vignette: { label: "Vignette", reference: ["vignette"], category: "Sources", inputs: [number("value", "Amount", 1)], output: "visual" },
   color: {
     label: "Color", reference: ["color"], category: "Sources", inputs: [], output: "color",
     help: "Pick a color with opacity, or switch to Pattern to sequence colors. Connect it to a Color input or render it as a solid image.",
@@ -286,6 +301,8 @@ export const catalog = {
       { id: "cosine", label: "Cosine", reference: ["cosine", "cos"] },
       { id: "saw", label: "Saw", reference: ["saw"] },
       { id: "tri", label: "Triangle", reference: ["tri"] },
+      { id: "square", label: "Square", reference: ["square"] },
+      { id: "isaw", label: "Inverted Saw", reference: ["isaw"] },
     ],
   },
   time: {
@@ -295,6 +312,8 @@ export const catalog = {
   },
   rand: { label: "Random", reference: ["rand"], category: "Signals", inputs: [], output: "number" },
   fft: { label: "Audio FFT", reference: ["fft"], category: "Signals", inputs: [], output: "number" },
+  pointer: { label: "Pointer", reference: ["mouseX", "mouseY"], category: "Signals", inputs: [], output: "number", outputLabel: "X",
+    extraOutputs: [{ id: "y", label: "Y", type: "number" }] },
   numberPattern: { label: "Number Pattern", help: "Sequence numbers with mini-notation. For example, `0 1` plays both values in one cycle, and `<0 1>` alternates them across cycles.", category: "Signals", inputs: [text("pattern", "Pattern", "0 1")], output: "number" },
   range: { label: "Range", reference: ["range"], category: "Signals", inputs: [signalInput, number("min", "Min", 0), number("max", "Max", 1)], output: "number" },
   choose: { label: "Choose Number", reference: ["choose"], category: "Signals", inputs: [text("choices", "Choices", "0, 1")], output: "number" },
@@ -306,7 +325,13 @@ export const catalog = {
       { id: "slow", label: "Slow", reference: ["slow"], aliases: ["Slow Signal"] },
     ],
   },
-  lerp: { label: "Interpolate", reference: ["lerp"], category: "Signals", inputs: [signalInput], output: "number" },
+  lerp: { label: "Interpolate", category: "Signals", inputs: [signalInput], output: "number", modes: [
+    { id: "lerp", label: "Ease", reference: ["lerp"], inputs: [
+      { ...text("curve", "Curve", "linear"), choices: interpolationCurves },
+      { ...text("direction", "Direction", "inout"), choices: ["inout", "in", "out"] },
+    ] },
+    { id: "spline", label: "Spline", reference: ["spline"], inputs: [number("tension", "Tension", 0.5)] },
+  ] },
   expression: {
     label: "Expression", category: "Expressions", inputs: [], output: "number",
     help: "Calculate with two floats. Enter fixed values or connect signals and variables.",
@@ -322,12 +347,34 @@ export const catalog = {
   sync: {
     label: "Sync", category: "Playback", inputs: [imageInput], output: "visual",
     modes: [
-      { id: "single", label: "Single", reference: ["sync"] },
+      { id: "single", label: "Single", reference: ["sync"], inputs: [axis("phase", "Phase")] },
       { id: "stack", label: "Stack", reference: ["syncStack"], aliases: ["Sync Stack"], inputs: [number("value", "Copies", 4, 1)] },
+      { id: "rolling", label: "Rolling", reference: ["rolling"] },
     ],
   },
   reverse: { ...effect("Reverse", "rev"), category: "Playback" },
-  chop: { ...effect("Chop", "chop", number("value", "Slices", 4, 1)), category: "Playback" },
+  chop: { label: "Chop", category: "Playback", inputs: [imageInput], output: "visual", modes: [
+    { id: "chop", label: "Chop", reference: ["chop"], inputs: [sliceInputs[0]] },
+    { id: "chopStack", label: "Stack Slices", reference: ["chopStack"], inputs: [sliceInputs[0]] },
+    { id: "slice", label: "Slice", reference: ["slice"], inputs: sliceInputs },
+    { id: "splice", label: "Splice", reference: ["splice"], inputs: sliceInputs },
+  ] },
+  videoTrim: { label: "Video Trim", category: "Playback", inputs: [imageInput, unitInterval(number("begin", "Begin", 0))], output: "visual", modes: [
+    { id: "range", label: "Range", reference: ["begin", "end"], inputs: [unitInterval(number("end", "End", 1))] },
+    { id: "duration", label: "Duration", reference: ["duration", "dur"], inputs: [unitInterval(number("duration", "Duration", 0.5))] },
+  ] },
+  scrub: { ...effect("Scrub", "scrub", number("value", "Position", 0.5, 0.01)), category: "Playback" },
+  fitPlayback: { label: "Fit Playback", category: "Playback", inputs: [imageInput], output: "visual", modes: [
+    { id: "event", label: "To Event", reference: ["fit"] },
+    { id: "cycles", label: "To Cycles", reference: ["loopAt"], inputs: [number("value", "Cycles", 2, 0.25)] },
+  ] },
+  echo: { label: "Echo", reference: ["echo"], category: "Playback", inputs: [imageInput, number("copies", "Copies", 4, 1),
+    number("delay", "Delay (cycles)", 0.125), unitInterval(number("decay", "Decay", 0.6))], output: "visual" },
+  sequence: { label: "Sequence", category: "Playback", inputs: [], output: "visual", modes: [
+    { id: "split", label: "Split Cycle", reference: ["sequence", "seq"] },
+    { id: "alternate", label: "Alternate Cycles", reference: ["slowcat", "cat"] },
+    { id: "arrange", label: "Arrange", reference: ["arrange"], help: "Set the cycle length of each image in the sequence." },
+  ] },
   late: { ...effect("Late", "late", number("value", "Cycles", 0.5)), category: "Playback" },
   chance: {
     label: "Chance Transform", category: "Playback", inputs: [imageInput], output: "visual",
@@ -348,7 +395,9 @@ export const catalog = {
     label: "Index", category: "Layout", inputs: [imageInput], output: "visual",
     modes: [
       { id: "ordered", label: "Ordered", reference: ["index"] },
-      { id: "shuffle", label: "Shuffle", reference: ["shuffleIndex"], aliases: ["Shuffle Index"], inputs: [axis("seed", "Seed")] },
+      { id: "shuffle", label: "Shuffle", reference: ["shuffleIndex"], aliases: ["Shuffle Index"], inputs: [seedInput] },
+      { id: "cycle", label: "Cycle Order", reference: ["indexCycle"] },
+      { id: "shuffleCycle", label: "Shuffle per Cycle", reference: ["shuffleIndexCycle"], inputs: [seedInput] },
     ],
   },
   grid: {
@@ -356,20 +405,30 @@ export const catalog = {
     modes: [
       { id: "arrange", label: "Arrange", reference: ["gridMod"], inputs: [axis("rows", "Rows", 1), axis("columns", "Columns", 1)] },
       { id: "dimensions", label: "Set Dimensions", reference: ["rows", "cols", "rowscols"], help: "Set the row and column counts for a downstream grid.", aliases: ["Grid Dimensions"], inputs: gridSize },
+      { id: "tile", label: "Auto Layout", reference: ["tile"], help: "Arrange indexed images in rows sized for the image count. Use Index upstream to assign slots." },
+      { id: "cropStack", label: "Split Image", reference: ["cropStack"], inputs: gridSize },
     ],
   },
   position: { label: "Position", reference: ["x", "y"], help: "Place the image on the canvas. X sets horizontal position, Y sets vertical position, and 0.5 centers either axis.", category: "Layout", inputs: [imageInput, ...axes(0.5, 0.5)], output: "visual" },
-  size: { label: "Size", reference: ["width", "height"], help: "Set the image width and height as fractions of the canvas. A value of 1 fills that dimension.", category: "Layout", inputs: [imageInput, ...axes(1, 1)], output: "visual" },
+  size: { label: "Size", reference: ["size", "width", "height"], help: "Set the image width and height as fractions of the canvas. A value of 1 fills that dimension.", category: "Layout", inputs: [imageInput, ...axes(1, 1)], output: "visual" },
+  circle: { label: "Circle Layout", category: "Layout", inputs: [imageInput, number("radius", "Radius", 0.3), number("offset", "Start Offset", 0),
+    axis("count", "Slots", 1)], output: "visual", modes: [
+    { id: "arrange", label: "Arrange", reference: ["circleMod", "radius", "startOffset", "circleCount"] },
+    { id: "place", label: "Place in Slot", reference: ["circle"], inputs: [axis("index", "Slot Index", 1)] },
+  ] },
   scroll: { label: "Scroll", reference: ["scroll", "scrollx", "scrolly"], category: "Layout", inputs: [imageInput, ...axes(0, 0)], output: "visual" },
   scale: { label: "Scale", reference: ["scale", "scaleX", "scaleY"], help: "Scale the image by the Uniform factor. X and Y override that factor for their respective axes.", category: "Layout", inputs: [imageInput, number("value", "Uniform", 1), axis("x", "X"), axis("y", "Y")], output: "visual" },
   rotate: { label: "Rotate", reference: ["rotateZ", "rotateX", "rotateY", "rotate"], help: "Rotate the image in turns. Z rotates in the image plane, and X and Y tilt the image.", category: "Layout", inputs: [imageInput, axis("x", "X"), axis("y", "Y"), number("value", "Z", 0)], output: "visual" },
   fit: effect("Image Fit", "objectfit", modeInput(fitModes)),
+  crop: { label: "Crop", reference: ["crop", "cropx", "cropy", "cropw", "croph", "cropwh"], category: "Image",
+    inputs: [imageInput, ...axes(0.5, 0.5), number("width", "Width", 1), number("height", "Height", 1)], output: "visual" },
   blend: {
     label: "Blend", reference: ["blend"], category: "Image", output: "visual",
     help: "Blend the Overlay over Image and output the result as one layer. Leave Overlay empty to blend Image over the layers already drawn.",
     inputs: [imageInput, { ...imageInput, id: "second", label: "Overlay", optional: true }, modeInput(blendModes)],
   },
   renderLayer: { label: "Render Layer", help: "Render the incoming image pattern into a single layer that downstream nodes can use as an image.", category: "Layout", inputs: [imageInput], output: "visual" },
+  bakeEffects: effect("Bake Effects", "render"),
   alpha: {
     ...effect("Opacity", "alpha"),
     modes: [
@@ -387,19 +446,29 @@ export const catalog = {
   contrast: effect("Contrast", "contrast", number("value", "Amount", 1.25)),
   pixelate: effect("Pixelate", "pixelate", number("value", "Size", 8)),
   blur: effect("Blur", "blur", number("value", "Radius", 4)),
+  smear: { label: "Smear", category: "Image", inputs: [imageInput], output: "visual", modes: [
+    { id: "smear", label: "Smear", reference: ["smear", "smearop"], inputs: [
+      number("angle", "Angle (turns)", 0), number("pixels", "Distance (px)", 20), number("jitter", "Jitter", 0.5, 0.01),
+      { ...text("reducer", "Reducer", "avg"), choices: ["avg", "avgl", "max", "maxl", "min", "minl", "median", "medianl", "range", "rangel",
+        ...Array.from({ length: 9 }, (_, index) => `sharpen${index + 1}`)] },
+    ] },
+    { id: "dilate", label: "Dilate", reference: ["dilate"], inputs: [number("pixels", "Radius (px)", 3), number("jitter", "Jitter", 0.5, 0.01)] },
+    { id: "erode", label: "Erode", reference: ["erode"], inputs: [number("pixels", "Radius (px)", 3), number("jitter", "Jitter", 0.5, 0.01)] },
+  ] },
   barrel: effect("Barrel", "barrel", number("value", "Amount", 0.2)),
-  modulate: { label: "Modulate", reference: ["modulate"], category: "Image", inputs: [imageInput, { ...imageInput, id: "texture", label: "Modulator" }, number("value", "Amount", 0.1)], output: "visual" },
-  matte: { label: "Matte", reference: ["matte"], category: "Image", inputs: [imageInput, { ...imageInput, id: "texture", label: "Matte" }, number("value", "Amount", 1)], output: "visual" },
+  modulate: { label: "Modulate", reference: ["modulate", "modspace"], category: "Image", inputs: [imageInput, { ...imageInput, id: "texture", label: "Modulator" }, number("value", "Amount", 0.1), samplingSpace], output: "visual" },
+  matte: { label: "Matte", reference: ["matte", "mattespace"], category: "Image", inputs: [imageInput, { ...imageInput, id: "texture", label: "Matte" }, number("value", "Amount", 1), samplingSpace], output: "visual" },
   text: {
     label: "Text", reference: ["text"], category: "Text",
     help: "Create a text layer. Connect it to Text Style or Font Shape to change how it looks.",
     inputs: [text("content", "Content", "Hello")], output: "textLayer",
   },
   textStyle: {
-    label: "Text Style", category: "Text", output: "textLayer", reference: ["font", "fontPicker", "fontSize", "fontColor"],
-    help: "Set the font family, size, or color of a text layer. Empty inputs leave the existing style in place.",
+    label: "Text Style", category: "Text", output: "textLayer", reference: ["font", "fontPicker", "fontSize", "fontColor", "fontBGColor"],
+    help: "Set the font, size, color, or background color of a text layer. Empty inputs leave the existing style in place.",
     inputs: [textLayerInput, { id: "family", label: "Font", type: "text", optional: true }, axis("size", "Size"),
-      { id: "color", label: "Color", type: "color", optional: true }],
+      { id: "color", label: "Color", type: "color", optional: true },
+      { id: "background", label: "Background", type: "color", optional: true }],
   },
   ...fontVariationNodes,
   fontCustomAxis: {
@@ -426,7 +495,7 @@ export const catalog = {
 export type NodeKind = keyof typeof catalog;
 export const nodeKinds = Object.keys(catalog) as NodeKind[];
 export const valueTypes: ValueType[] = ["number", "text", "boolean", "color", "visual", "textLayer"];
-export const fftBands = ["vol", "bass", "mid", "treble"] as const;
+export const fftBands = ["vol", "bass", "mid", "treble", "centroid", "flatness", "bin", "chroma"] as const;
 export type Band = typeof fftBands[number];
 
 export const testCardStrips = [
@@ -626,6 +695,19 @@ export function inputsFor(graph: Graph, node: GraphNode, includeInactive = false
     const def = definition(node.kind);
     if (node.kind === "video") return Array.from({ length: listInputCount(node) }, (_, index) =>
       ({ id: listInputId("video", index), label: `Video ${index + 1}`, type: "text", optional: true }));
+    if (node.kind === "sequence") {
+      const arrange = includeInactive || modeFor(node)?.id === "arrange";
+      return Array.from({ length: listInputCount(node) }, (_, index) => {
+        const image = { ...imageInput, id: listInputId("sequence", index), label: `Image ${index + 1}`, optional: true };
+        return arrange ? [image, number(sequenceCyclesId(index), `Cycles ${index + 1}`, 1, 0.25)] : [image];
+      }).flat();
+    }
+    if (node.kind === "fft") {
+      const sockets: Socket[] = [];
+      if (includeInactive || node.data.band === "bin") sockets.push(number("bin", "Bin Index", 0, 1));
+      if (includeInactive || node.data.band === "chroma") sockets.push({ ...text("pitch", "Pitch Class", "C"), choices: pitchClasses });
+      return sockets;
+    }
     if (node.kind === "index" && listInputCount(node) > 1) {
       const images = Array.from({ length: listInputCount(node) }, (_, index) =>
         ({ ...imageInput, id: listInputId("index", index), label: `Image ${index + 1}`, optional: true }));

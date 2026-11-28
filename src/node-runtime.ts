@@ -1,9 +1,11 @@
-import { Pattern, pure, reify, sequence, sine, cosine, saw, tri, stack, silence } from "@strudel/core";
+import { arrange, Pattern, pure, reify, sequence, slowcat, sine, cosine, saw, isaw, tri, square, mouseX, mouseY, stack, silence } from "@strudel/core";
 import { mini } from "@strudel/mini";
 import { color } from "./color-pattern";
 import { replaceColorPatternTokens } from "./node-color-pattern";
 import { s } from "./screen-pattern";
 import { text } from "./text-pattern";
+import { qr } from "./qr-pattern";
+import { vignette } from "./vignette-pattern";
 import { choose, rand } from "./event-random";
 import { stackN } from "./grid-stack";
 import { fft, previewFft } from "./fft-audio";
@@ -17,12 +19,12 @@ import { WebGLRenderer } from "./webgl-renderer";
 import { createVideoPoolManager } from "./video-pool-manager";
 import { hashStr, withLayoutCounter } from "./layout-counter";
 import { collectScreens, getNamedScreenIndices, nextAutoRenderName, registerAutoHidden, resetRegistry, restoreRegistry, snapshotRegistry } from "./pattern-registry";
-import { acceptsPixelField, expressionInputType, expressionOperations, fftBands, graphTempoRate, graphTimeUpdates, inputsFor, isFontVariation, isPixelOutput, isRenderable, isVariableSetter, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputType, previewType, rampInterpolation, rampStops, signalGraph, testCardStrips, variableFor, VIDEO_TEST_CARD, type Band, type Graph, type GraphEdge, type GraphNode, type Literal } from "./node-graph";
+import { acceptsPixelField, expressionInputType, expressionOperations, fftBands, graphTempoRate, graphTimeUpdates, inputsFor, isFontVariation, isPixelOutput, isRenderable, isVariableSetter, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputType, pitchClasses, playbackCycles, previewType, rampInterpolation, rampStops, sequenceCyclesId, signalGraph, testCardStrips, variableFor, VIDEO_TEST_CARD, type Band, type Graph, type GraphEdge, type GraphNode, type Literal } from "./node-graph";
 import { gradientSampler, type Gradient } from "./gradient";
 import { colorRamp } from "./effects-controls";
 import { clampUnit, colorCss, colorFromCss, colorHex, isColorValue, rgbFromHex, rgbHex, whiteColor, type ColorValue } from "./color-value";
 import type { PixelExpression, PixelOperator, PixelRaster } from "./pixel-field";
-import { index } from "./index-patterns";
+import { index, indexCycle } from "./index-patterns";
 import "./shuffle-stack";
 import { NodeMotions, NodeTime, NodeTransport, wrapCycle } from "./node-transport";
 import { nodeVideoPattern } from "./node-video";
@@ -53,7 +55,8 @@ type UniformValue = Pattern | Literal;
 type Value = UniformValue | PixelField;
 type PreviewValue = { layer: string } | { value: Value; elapsed?: boolean } | { error: string } | { empty: true };
 const sceneSource = /(?:^|[\s<\[,(])(?:all|prev)(?=$|[\s>\],):*?!/@])/;
-const waveforms: Record<string, Pattern> = { sine, cosine, saw, tri };
+const scenePreviewMessage = "This source uses the full scene. Run to see it in Output.";
+const waveforms: Record<string, Pattern> = { sine, cosine, saw, tri, square, isaw };
 const rampPreview = "rampPreview";
 
 function solidImage(value: Value): Pattern {
@@ -68,6 +71,34 @@ function renderLayer(id: string, image: Pattern): Pattern {
 
 function bounded(value: Value, max: number): Pattern {
   return reify(value).fmap((item: unknown) => Math.max(1, Math.min(max, Math.round(Number(item)) || 1)));
+}
+
+function arrangeImages(images: readonly { image: Pattern; cycles: UniformValue }[]): Pattern {
+  const sections = images.map(({ image, cycles }) => ({
+    image, cycles: mapScalar(cycles, playbackCycles),
+  }));
+  if (sections.every(({ cycles }) => typeof cycles === "number")) {
+    return arrange(...sections.map(({ cycles, image }) => [cycles, image]));
+  }
+  let durations = pure([] as number[]);
+  for (const { cycles } of sections) {
+    durations = durations.withValue((values: number[]) => (cycles: number) => [...values, cycles]).appBoth(reify(cycles));
+  }
+  return durations.withValue((values: number[]) => arrange(...sections.map(({ image }, i) => [values[i], image]))).innerJoin();
+}
+
+function fftSignal(band: Band, input: Record<string, Value>, preview: boolean): Pattern {
+  if (band !== "bin" && band !== "chroma") return preview ? previewFft(band) : fft[band];
+  const selection = band === "bin" ? input.bin : input.pitch;
+  const signal = (value: unknown) => {
+    if (band === "bin") {
+      const bin = Math.max(0, Math.min(63, Math.round(Number(value)) || 0));
+      return preview ? previewFft(band, bin) : fft[bin];
+    }
+    const pitch = pitchClasses.includes(String(value)) ? String(value) : "C";
+    return preview ? previewFft(band, pitch) : fft.chroma(pitch) as Pattern;
+  };
+  return selection instanceof Pattern ? selection.withValue(signal).innerJoin() : signal(selection);
 }
 
 function mapScalar<T extends Literal>(value: UniformValue, convert: (item: unknown) => T): UniformValue {
@@ -314,11 +345,16 @@ function buildNode(
       return a.withValue((left: unknown) => (right: unknown) => evaluate(Number(left), Number(right))).appBoth(b);
     }
     case "convert": return convertValue(mode, input[modeFor(node)!.inputs![0].id]);
+    case "previousFrame":
+      if (preview) throw new Error(scenePreviewMessage);
+      return s("prev") as Pattern;
     case "screen": {
       const expression = input.pattern instanceof Pattern ? input.pattern : String(input.pattern);
-      if (preview && typeof expression === "string" && sceneSource.test(expression)) throw new Error("This source uses the full scene. Run to see it in Output.");
+      if (preview && typeof expression === "string" && sceneSource.test(expression)) throw new Error(scenePreviewMessage);
       return s(expression) as Pattern;
     }
+    case "qr": return qr(input.payload as string | Pattern) as Pattern;
+    case "vignette": return vignette(input.value as number | Pattern) as Pattern;
     case "color": {
       if (mode !== "pattern") return input.color;
       const saved = input.pattern ?? node.data.pattern;
@@ -392,10 +428,11 @@ function buildNode(
       }).appBoth(reify(factor));
     }
     case "waveform": return waveforms[mode ?? "sine"];
+    case "pointer": return output === "y" ? mouseY : mouseX;
     case "rand": return rand;
     case "fft": {
       const band = fftBands.includes(node.data.band as Band) ? node.data.band as Band : "bass";
-      return preview ? previewFft(band) : fft[band];
+      return fftSignal(band, input, preview);
     }
     case "numberPattern": {
       const pattern = input.pattern instanceof Pattern ? input.pattern : mini(String(input.pattern)) as Pattern;
@@ -421,12 +458,35 @@ function buildNode(
     }
     case "segment": return call(reify(input.signal), "segment", input.value);
     case "signalRate": return call(reify(input.signal), mode === "slow" ? "slow" : "fast", input.value);
-    case "lerp": return call(reify(input.signal), "lerp");
+    case "lerp": return mode === "spline" ? call(reify(input.signal), "spline", input.tension)
+      : call(reify(input.signal), "lerp", input.curve, input.direction);
     case "tempo": return input.value;
     case "speed": return call(image, "speed", input.value);
-    case "sync": return mode === "stack" ? call(image, "syncStack", bounded(input.value, 128)) : call(image, "sync");
+    case "sync":
+      if (mode === "stack") return call(image, "syncStack", bounded(input.value, 128));
+      if (mode === "rolling") return call(image, "rolling");
+      return call(image, "sync", input.phase);
     case "reverse": return call(image, "rev");
-    case "chop": return call(image, "chop", bounded(input.value, 128));
+    case "chop": {
+      const count = bounded(input.value, 128);
+      return mode === "slice" || mode === "splice" ? call(image, mode, count, input.indices) : call(image, mode ?? "chop", count);
+    }
+    case "videoTrim": {
+      const trimmed = call(image, "begin", input.begin);
+      return mode === "duration" ? call(trimmed, "duration", input.duration) : call(trimmed, "end", input.end);
+    }
+    case "scrub": return call(image, "scrub", input.value);
+    case "fitPlayback": return mode === "cycles" ? call(image, "loopAt", reify(input.value).fmap(playbackCycles)) : call(image, "fit");
+    case "echo": return call(image, "echo", bounded(input.copies, 128), input.delay, input.decay);
+    case "sequence": {
+      const sections = Array.from({ length: listInputCount(node) }, (_, i) => ({
+        image: input[listInputId("sequence", i)] as Pattern | undefined, cycles: input[sequenceCyclesId(i)] as UniformValue,
+      })).filter((section): section is { image: Pattern; cycles: UniformValue } => section.image !== undefined);
+      if (!sections.length) throw new NodeInputError("Connect an image to Sequence.", node.id, "image");
+      if (mode === "arrange") return arrangeImages(sections);
+      const images = sections.map(({ image }) => image);
+      return mode === "alternate" ? slowcat(...images) : sequence(...images);
+    }
     case "late": return call(image, "late", input.value);
     case "chance": {
       if (mode === "fast") return call(image, "rarely", (pattern: Pattern) => call(pattern, "fast", input.value));
@@ -440,12 +500,22 @@ function buildNode(
     case "index": {
       const images = Array.from({ length: listInputCount(node) }, (_, i) => input[listInputId("index", i)] as Pattern).filter(Boolean);
       if (!images.length) throw new Error("Connect an image to Index.");
-      return mode === "shuffle" ? call(images.length === 1 ? images[0] : stack(...images), "shuffleIndex", input.seed) : index(...images);
+      if (mode === "shuffle" || mode === "shuffleCycle") {
+        return call(images.length === 1 ? images[0] : stack(...images), mode === "shuffle" ? "shuffleIndex" : "shuffleIndexCycle", input.seed);
+      }
+      return mode === "cycle" ? indexCycle(...images) : index(...images);
     }
     case "grid": {
+      if (mode === "tile") return call(image, "tile");
       const rows = input.rows === undefined ? undefined : bounded(input.rows, 64);
       const columns = input.columns === undefined ? undefined : bounded(input.columns, 64);
-      return mode === "dimensions" ? call(call(image, "rows", rows), "cols", columns) : call(image, "gridMod", rows, columns);
+      if (mode === "dimensions") return call(call(image, "rows", rows), "cols", columns);
+      return call(image, mode === "cropStack" ? "cropStack" : "gridMod", rows, columns);
+    }
+    case "circle": {
+      const count = input.count === undefined ? undefined : bounded(input.count, 128);
+      return mode === "place" ? call(image, "circle", input.radius, input.offset, count, input.index)
+        : call(image, "circleMod", input.radius, input.offset, count);
     }
     case "position": return call(call(image, "x", input.x), "y", input.y);
     case "size": return call(call(image, "width", input.x), "height", input.y);
@@ -458,12 +528,14 @@ function buildNode(
       return rotated;
     }
     case "fit": return call(image, "objectfit", input.mode);
+    case "crop": return call(image, "crop", input.x, input.y, input.width, input.height);
     case "blend": {
       if (input.second === undefined) return call(image, "blend", input.mode);
       const overlay = call(input.second as Pattern, "blend", input.mode);
       return renderLayer(node.id, stack(image, overlay));
     }
     case "renderLayer": return renderLayer(node.id, image);
+    case "bakeEffects": return call(image, "render");
     case "alpha":
       if (mode === "white" || mode === "black") return call(image, "lumaToAlpha", mode);
       if (input.value instanceof PixelField) {
@@ -477,15 +549,22 @@ function buildNode(
     case "contrast": return call(image, "contrast", input.value);
     case "pixelate": return call(image, "pixelate", input.value);
     case "blur": return call(image, "blur", input.value);
+    case "smear": return mode === "dilate" || mode === "erode" ? call(image, mode, input.pixels, input.jitter)
+      : call(call(image, "smear", input.angle, input.pixels, input.jitter), "smearop", input.reducer);
     case "barrel": return call(image, "barrel", input.value);
-    case "modulate": return call(image, "modulate", input.texture, input.value);
-    case "matte": return call(image, "matte", input.texture, input.value);
+    case "modulate":
+    case "matte": {
+      const result = call(image, node.kind, input.texture, input.value);
+      return input.space === "uv" ? result : call(result, node.kind === "modulate" ? "modspace" : "mattespace", input.space);
+    }
     case "text": return text(input.content as Parameters<typeof text>[0]) as Pattern;
     case "textStyle": {
       let styled = image;
       if (input.family !== undefined) styled = call(styled, "font", input.family);
       if (input.size !== undefined) styled = call(styled, "fontSize", input.size);
       if (input.color !== undefined) styled = call(styled, "fontColor", reify(input.color).fmap((value: unknown) =>
+        isColorValue(value) ? colorCss(value) : value));
+      if (input.background !== undefined) styled = call(styled, "fontBGColor", reify(input.background).fmap((value: unknown) =>
         isColorValue(value) ? colorCss(value) : value));
       return styled;
     }

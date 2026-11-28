@@ -2,8 +2,8 @@ import { CYCLES_PER_SECOND } from "./config";
 import { clampUnit, colorCss, colorFromCss, isColorValue } from "./color-value";
 import { gradientSampler } from "./gradient";
 import {
-  expressionOperations, fftBands, inputsFor, isFontVariation, isPixelOutput, modeFor, outputNodesForEvaluation, outputType,
-  rampInterpolation, rampStops, signalGraph, testCardStrips, type Band, type Graph, type GraphEdge, type GraphNode, type Literal,
+  expressionOperations, fftBands, inputsFor, isFontVariation, isPixelOutput, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputType,
+  pitchClasses, playbackCycles, rampInterpolation, rampStops, sequenceCyclesId, signalGraph, testCardStrips, type Band, type Graph, type GraphEdge, type GraphNode, type Literal,
 } from "./node-graph";
 import type { MediaEntry } from "./media-registry";
 
@@ -58,6 +58,12 @@ function bounded(value: Expression | undefined, max: number): Expression | undef
   if (!value) return;
   if (typeof value.literal === "number") return literal(Math.max(1, Math.min(max, Math.round(value.literal) || 1)));
   return method(reified(value), "fmap", expression(`value => Math.max(1, Math.min(${max}, Math.round(Number(value)) || 1))`));
+}
+
+function cyclesExpression(value: Expression): Expression {
+  if (typeof value.literal === "number") return literal(playbackCycles(value.literal));
+  return method(reified(value), "withValue",
+    expression("value => { const cycles = Number(value); return Number.isFinite(cycles) && cycles > 0 ? cycles : 1; }"));
 }
 
 class IncompleteGraph extends Error {}
@@ -243,6 +249,9 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         for (const entry of media) if (!tokens || tokens.has(entry.name)) nativeMedia.add(entry);
         return invoke("s", typeof pattern.literal === "string" ? expression(JSON.stringify(pattern.literal)) : pattern);
       }
+      case "previousFrame": return invoke("s", expression('"prev"'));
+      case "qr": return invoke("qr", required("payload"));
+      case "vignette": return invoke("vignette", value());
       case "testCard": {
         const strips = testCardStrips.map(({ colors, y, height }) =>
           `  ...${codeLiteral(colors)}.map((shade, i, colors) => color(shade).x((i + 0.5) / colors.length).y(${y}).width(1 / colors.length).height(${height}))`);
@@ -264,8 +273,20 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         return setter.id === node.id ? value() : read(setter.id, output);
       }
       case "waveform": return expression(mode ?? "sine");
+      case "pointer": return expression(output === "y" ? "mouseY" : "mouseX");
       case "rand": return expression("rand");
-      case "fft": return expression(`fft.${fftBands.includes(node.data.band as Band) ? node.data.band : "bass"}`);
+      case "fft": {
+        const band = fftBands.includes(node.data.band as Band) ? node.data.band : "bass";
+        if (band === "bin") {
+          const bin = required("bin").literal;
+          return typeof bin === "number" ? invoke("fft.bin", literal(Math.max(0, Math.min(63, Math.round(bin) || 0)))) : undefined;
+        }
+        if (band === "chroma") {
+          const pitch = required("pitch").literal;
+          return typeof pitch === "string" ? invoke("fft.chroma", literal(pitchClasses.includes(pitch) ? pitch : "C")) : undefined;
+        }
+        return expression(`fft.${band}`);
+      }
       case "numberPattern": {
         const pattern = required("pattern");
         if (typeof pattern.literal !== "string") return method(pattern, "withValue", expression("value => Number(value) || 0"));
@@ -303,12 +324,35 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
       case "range": return signal("range", required("min"), required("max"));
       case "segment": return signal("segment", value());
       case "signalRate": return signal(mode === "slow" ? "slow" : "fast", value());
-      case "lerp": return signal("lerp");
-      case "speed": case "late": case "grey": case "brightness": case "contrast": case "pixelate": case "blur": case "barrel":
+      case "lerp": {
+        if (mode === "spline") return signal("spline", required("tension"));
+        const curve = required("curve"), direction = required("direction");
+        return curve.literal === "linear" && direction.literal === "inout" ? signal("lerp") : signal("lerp", curve, direction);
+      }
+      case "speed": case "late": case "grey": case "brightness": case "contrast": case "pixelate": case "blur": case "barrel": case "scrub":
         return effect(node.kind, value());
-      case "sync": return mode === "stack" ? effect("syncStack", bounded(value(), 128)) : effect("sync");
+      case "sync":
+        if (mode === "stack") return effect("syncStack", bounded(value(), 128));
+        if (mode === "rolling") return effect("rolling");
+        return effect("sync", input("phase"));
       case "reverse": return effect("rev");
-      case "chop": return effect("chop", bounded(value(), 128));
+      case "chop": return effect(mode ?? "chop", bounded(value(), 128), input("indices"));
+      case "videoTrim": return method(effect("begin", required("begin")), mode === "duration" ? "duration" : "end",
+        required(mode === "duration" ? "duration" : "end"));
+      case "fitPlayback": return mode === "cycles" ? effect("loopAt", cyclesExpression(value())) : effect("fit");
+      case "echo": return effect("echo", bounded(required("copies"), 128), required("delay"), required("decay"));
+      case "sequence": {
+        const sections = Array.from({ length: listInputCount(node) }, (_, i) => ({
+          image: input(listInputId("sequence", i)), cycles: input(sequenceCyclesId(i)),
+        })).filter((section): section is { image: Expression; cycles: Expression | undefined } => section.image !== undefined);
+        if (!sections.length) throw new IncompleteGraph();
+        if (mode === "arrange") {
+          if (sections.some(({ cycles }) => typeof cycles?.literal !== "number")) return;
+          return invoke("arrange", ...sections.map(({ image, cycles }) =>
+            expression(`[${playbackCycles(cycles?.literal)}, ${format(image)}]`)));
+        }
+        return invoke(mode === "alternate" ? "slowcat" : "sequence", ...sections.map(({ image }) => image));
+      }
       case "chance": {
         if (mode === "fast") return effect("rarely", invoke("fast", value()));
         if (mode === "reverse") return effect("someCycles", expression("rev"));
@@ -319,13 +363,27 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         return result;
       }
       case "stack": return mode === "repeat" ? effect("stackN", bounded(value(), 128)) : method(image(), "stack", required("second"));
-      case "index": return mode === "shuffle" ? effect("shuffleIndex", input("seed")) : effect("index");
+      case "index": {
+        const images = Array.from({ length: listInputCount(node) }, (_, i) => input(listInputId("index", i)))
+          .filter((image): image is Expression => image !== undefined);
+        if (!images.length) throw new IncompleteGraph();
+        if (mode === "shuffle" || mode === "shuffleCycle") {
+          const source = images.length === 1 ? images[0] : invoke("stack", ...images);
+          return method(source, mode === "shuffle" ? "shuffleIndex" : "shuffleIndexCycle", input("seed"));
+        }
+        const transform = mode === "cycle" ? "indexCycle" : "index";
+        return images.length === 1 ? method(images[0], transform) : invoke(transform, ...images);
+      }
       case "grid": {
+        if (mode === "tile") return effect("tile");
         const rows = bounded(input("rows"), 64), cols = bounded(input("columns"), 64);
-        return mode === "dimensions" ? method(effect("rows", rows), "cols", cols) : effect("gridMod", rows, cols);
+        if (mode === "dimensions") return method(effect("rows", rows), "cols", cols);
+        return effect(mode === "cropStack" ? "cropStack" : "gridMod", rows, cols);
       }
       case "position": return method(effect("x", required("x")), "y", required("y"));
       case "size": return method(effect("width", required("x")), "height", required("y"));
+      case "circle": return effect(mode === "place" ? "circle" : "circleMod", required("radius"), required("offset"),
+        bounded(input("count"), 128), input("index"));
       case "scroll": return effect("scroll", required("x"), required("y"));
       case "scale": {
         const x = input("x"), y = input("y");
@@ -339,12 +397,14 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         return result;
       }
       case "fit": return effect("objectfit", required("mode"));
+      case "crop": return effect("crop", required("x"), required("y"), required("width"), required("height"));
       case "blend": {
         const main = image();
         const second = input("second"), blend = required("mode");
         return second ? hiddenLayer(invoke("stack", main, method(second, "blend", blend))) : method(main, "blend", blend);
       }
       case "renderLayer": return hiddenLayer(image(), node.data.name);
+      case "bakeEffects": return effect("render");
       case "alpha": {
         if (mode === "white" || mode === "black") return effect("lumaToAlpha", literal(mode));
         const edge = incoming?.get("value");
@@ -353,7 +413,13 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         return effect("alpha", value());
       }
       case "hue": return effect("huerot", value());
-      case "modulate": case "matte": return effect(node.kind, required("texture"), value());
+      case "smear": return mode === "dilate" || mode === "erode" ? effect(mode, required("pixels"), required("jitter"))
+        : method(effect("smear", required("angle"), required("pixels"), required("jitter")), "smearop", required("reducer"));
+      case "modulate": case "matte": {
+        const result = effect(node.kind, required("texture"), value());
+        const space = required("space");
+        return space.literal === "uv" ? result : method(result, node.kind === "modulate" ? "modspace" : "mattespace", space);
+      }
       case "colorRamp": {
         const stops = rampStops(node);
         const factor = incoming?.get("factor");
@@ -372,16 +438,17 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
       }
       case "text": return invoke("text", required("content"));
       case "textStyle": {
-        const color = input("color");
-        if (color && !isColorValue(color.literal) && typeof color.literal !== "string") return;
         let result = image();
         const family = input("family"), size = input("size");
         if (family) result = method(result, "font", family);
         if (size) result = method(result, "fontSize", size);
-        if (color) {
+        for (const [id, control] of [["color", "fontColor"], ["background", "fontBGColor"]]) {
+          const color = input(id);
+          if (!color) continue;
+          if (!isColorValue(color.literal) && typeof color.literal !== "string") return;
           const css = isColorValue(color.literal) ? colorCss(color.literal) : String(color.literal);
           const param = isColorValue(color.literal) && color.literal.alpha !== 1 ? invoke("pure", literal(css)) : literal(css);
-          result = method(result, "fontColor", param);
+          result = method(result, control, param);
         }
         return result;
       }

@@ -7,6 +7,7 @@ import { compileLiveGraph, readLiveGraph } from "./node-runtime";
 import { collectScreens, initRegistry, resetRegistry } from "./pattern-registry";
 import { runTranspiled } from "./eval-sandbox";
 import { transpile } from "./transpiler";
+import { loadVideo, removeMedia, updateEntry } from "./media-registry";
 
 function runExport(code: string) {
   initRegistry();
@@ -16,6 +17,104 @@ function runExport(code: string) {
 }
 
 describe("PicoDevil node export", () => {
+  it("uses the previous frame as a source and exports a separate effect pass", () => {
+    const previous = makeNode("previousFrame", 0, 0);
+    const barrel = makeNode("barrel", 0, 0, { value: 0.3 });
+    const bake = makeNode("bakeEffects", 0, 0);
+    const crop = makeNode("crop", 0, 0, { x: 0.25, width: 0.5 });
+    const output = makeNode("output", 0, 0);
+    const nodes = [previous, barrel, bake, crop, output];
+    const graph: Graph = { nodes, variables: [], edges: nodes.slice(1).map((node, i) =>
+      ({ from: nodes[i].id, to: node.id, input: "image" })) };
+    const code = exportNodeCode(graph, []);
+    expect(code).toContain('$: s("prev")\n  .barrel(0.3)\n  .render()\n  .crop(0.25, 0.5, 0.5, 1)');
+    const exported = runExport(code);
+    for (const screen of [...exported, ...compileLiveGraph(graph).screens]) {
+      const [hap] = screen.queryArc(0, 0);
+      expect(hap.value).toMatchObject({ _type: "pattern", src: "prev", cropx: 0.25, cropw: 0.5 });
+      expect(hap.value._bakeSegments).toHaveLength(1);
+    }
+  });
+
+  it("scrubs a trimmed video with a numeric pattern in the graph and exported code", () => {
+    const video = makeNode("screen", 0, 0, { pattern: "clip.mp4" });
+    const trim = makeNode("videoTrim", 0, 0, { mode: "duration", begin: 0.25, duration: 0.5 });
+    const positions = makeNode("numberPattern", 0, 0, { pattern: "0 0.5 1" });
+    const scrub = makeNode("scrub", 0, 0);
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = { nodes: [video, trim, positions, scrub, output], variables: [], edges: [
+      { from: video.id, to: trim.id, input: "image" },
+      { from: trim.id, to: scrub.id, input: "image" },
+      { from: positions.id, to: scrub.id, input: "value" },
+      { from: scrub.id, to: output.id, input: "image" },
+    ] };
+    const exported = runExport(exportNodeCode(graph, []));
+    for (const screen of [...exported, ...compileLiveGraph(graph).screens]) {
+      const samples = [0.1, 0.5, 0.9].map(cycle => screen.queryArc(cycle, cycle)[0].value);
+      expect(samples.map(({ begin, end }) => [begin, end])).toEqual([[0.25, 0.25], [0.5, 0.5], [0.75, 0.75]]);
+    }
+  });
+
+  it("arranges connected images for different cycle lengths and preserves literal QR payloads", () => {
+    const first = makeNode("qr", 0, 0, { payload: "https://example.com/a/b" });
+    const second = makeNode("vignette", 0, 0, { value: 1.5 });
+    const sequence = makeNode("sequence", 0, 0, { mode: "arrange", inputCount: 2, "cycles-1": 1.5, "cycles-2": 0.5 });
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = { nodes: [first, second, sequence, output], variables: [], edges: [
+      { from: first.id, to: sequence.id, input: "image" },
+      { from: second.id, to: sequence.id, input: "image-2" },
+      { from: sequence.id, to: output.id, input: "image" },
+    ] };
+    const code = exportNodeCode(graph, []);
+    expect(code).toContain("arrange([1.5, qr('https://example.com/a/b')], [0.5, vignette(1.5)])");
+    const exported = runExport(code);
+    for (const screen of [...exported, ...compileLiveGraph(graph).screens]) {
+      expect(screen.queryArc(1.25, 1.25)[0].value).toMatchObject({ _type: "qr", data: "https://example.com/a/b" });
+      expect(screen.queryArc(1.75, 1.75)[0].value).toMatchObject({ _type: "vignette", vignette: 1.5 });
+    }
+  });
+
+  it("exports time-shifted echo copies with the same opacity as the graph", () => {
+    const color = makeNode("color", 0, 0);
+    const echo = makeNode("echo", 0, 0, { copies: 3, delay: 0.125, decay: 0.5 });
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = { nodes: [color, echo, output], variables: [], edges: [
+      { from: color.id, to: echo.id, input: "image" },
+      { from: echo.id, to: output.id, input: "image" },
+    ] };
+    const code = exportNodeCode(graph, []);
+    expect(code).toContain(".echo(3, 0.125, 0.5)");
+    const exported = runExport(code);
+    for (const screen of [...exported, ...compileLiveGraph(graph).screens]) {
+      const haps = screen.queryArc(0.5, 0.5);
+      expect(haps.map(hap => Number(hap.whole?.begin))).toEqual([0, 0.125, 0.25]);
+      expect(haps.map(hap => hap.value.alpha)).toEqual([1, 0.5, 0.25]);
+    }
+  });
+
+  it("fits a clip with known duration to a fractional number of cycles", () => {
+    const name = "fit-test-video";
+    loadVideo(name, "/fit-test.mp4");
+    updateEntry(name, { duration: 6 });
+    try {
+      const video = makeNode("screen", 0, 0, { pattern: name });
+      const fit = makeNode("fitPlayback", 0, 0, { mode: "cycles", value: 1.5 });
+      const output = makeNode("output", 0, 0);
+      const graph: Graph = { nodes: [video, fit, output], variables: [], edges: [
+        { from: video.id, to: fit.id, input: "image" },
+        { from: fit.id, to: output.id, input: "image" },
+      ] };
+      const code = exportNodeCode(graph, []);
+      expect(code).toContain(".loopAt(1.5)");
+      const exported = runExport(code);
+      for (const screen of [...exported, ...compileLiveGraph(graph).screens]) {
+        const [hap] = screen.queryArc(0, 0);
+        expect(Number(hap.whole?.end)).toBe(1.5);
+        expect(hap.value.speed).toBe(2);
+      }
+    } finally { removeMedia(name); }
+  });
+
   it("writes connected position signals and literal coordinates as PicoDevil controls", () => {
     const color = makeNode("color", 12, 18, { color: { hex: "#ff0000", alpha: 1 } });
     const wave = makeNode("waveform", 0, 0);

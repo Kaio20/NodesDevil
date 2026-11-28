@@ -336,11 +336,18 @@ export function getFftState() {
   };
 }
 
+type FftMeasurement = 'vol' | 'bass' | 'mid' | 'treble' | 'centroid' | 'flatness' | 'bin' | 'chroma';
+
 /** Subscribe to live measurements without opening another audio input. */
-export function previewFft(band: 'vol' | 'bass' | 'mid' | 'treble'): ReturnType<typeof signal> {
-  activeFeatures.add(band === 'vol' ? 'rms' : 'amplitudeSpectrum');
+export function previewFft(band: FftMeasurement, selection?: number | string): ReturnType<typeof signal> {
+  const features = { vol: 'rms', centroid: 'spectralCentroid', flatness: 'spectralFlatness', chroma: 'chroma' } as const;
+  activeFeatures.add(band in features ? features[band as keyof typeof features] : 'amplitudeSpectrum');
   return signal(() => {
     if (band === 'vol') return volValue;
+    if (band === 'centroid') return centroidValue;
+    if (band === 'flatness') return flatnessValue;
+    if (band === 'chroma') return chromaValues[resolveNote(String(selection))] ?? 0;
+    if (band === 'bin') return binValues[Math.min(Number(selection), binValues.length - 1)] ?? 0;
     if (band === 'bass') return binValues[0] ?? 0;
     if (band === 'mid') return binValues[Math.floor(binValues.length / 2)] ?? 0;
     return binValues[binValues.length - 1] ?? 0;

@@ -292,8 +292,8 @@ export const catalog = {
   vignette: { label: "Vignette", reference: ["vignette"], category: "Sources", inputs: [number("value", "Amount", 1)], output: "visual" },
   colorRamp: {
     label: "Color Ramp", category: "Image", inputs: [unitInterval(number("factor", "Factor", 0.5)), { ...imageInput, optional: true }],
-    output: "visual", outputLabel: "Image", extraOutputs: [{ id: "alpha", label: "Alpha", type: "number" }, { id: "mask", label: "Mask", type: "number" }],
-    help: "Connect an image to remap its shadows and highlights. A per-pixel Factor can also drive the ramp. Alpha samples at Factor. Mask outputs the rendered ramp's alpha per pixel.",
+    output: "visual", outputLabel: "Image", extraOutputs: [{ id: "mask", label: "Mask", type: "number" }],
+    help: "Connect an image to remap its shadows and highlights. Mask uses the connected Factor, or the rendered image's opacity when Factor is unconnected. A Float input reads the mask's top-left pixel.",
   },
   waveform: {
     label: "Waveform", category: "Signals", inputs: [], output: "number",
@@ -606,8 +606,17 @@ export function outputNodesForEvaluation(graph: Graph): GraphNode[] {
   return outputs.filter(node => attached.has(node.id));
 }
 
+/** Treat the retired Color Ramp outlet as Mask in saved and exported graphs. */
+export function migrateColorRampOutputs(graph: Graph): Graph {
+  if (!graph.edges.some(edge => edge?.output === "alpha")) return graph;
+  const ramps = new Set(graph.nodes.filter(node => node?.kind === "colorRamp").map(node => node.id));
+  return { ...graph, edges: graph.edges.map(edge => edge?.output === "alpha" && ramps.has(edge.from)
+    ? { ...edge, output: "mask" } : edge) };
+}
+
 /** Resolve cables to their signal sources before evaluating the graph. */
 export function signalGraph(graph: Graph): Graph {
+  graph = migrateColorRampOutputs(graph);
   if (!graph.nodes.some(node => isCablePoint(node) || node.kind === "convert")) return graph;
   const nodes = graph.nodes.filter(node => !isCablePoint(node));
   const receiving = new Set(nodes.map(node => node.id));
@@ -879,9 +888,10 @@ export function withEdge(graph: Graph, edge: GraphEdge, inferConversion = true, 
       }
     }
   }
-  if (inferConversion && !acceptsPixelField(to, edge.input) && isPixelOutput(next, from, edge.output)) return;
-  if (inferConversion && to.kind === "convert" && isPixelOutput(next, to) && !isPixelOutput(graph, target)) {
-    // Completing a conversion can turn its already wired output into a pixel field.
+  if (inferConversion && input.type !== "number" && !acceptsPixelField(to, edge.input) && isPixelOutput(next, from, edge.output)) return;
+  if (inferConversion && to.kind === "convert" && outputType(next, to) === "boolean" &&
+      isPixelOutput(next, to) && !isPixelOutput(graph, target)) {
+    // Boolean fields still require a port that supports per-pixel values.
     for (const connection of edges) {
       const downstream = nodes.find(node => node.id === connection.to);
       if (!downstream || acceptsPixelField(downstream, connection.input)) continue;

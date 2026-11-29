@@ -263,7 +263,7 @@ function frame() {
   const projected = projection.previewVisible ? projection.selectedPreview(nodeEditor.selectedPreview(graph), ratio) : undefined;
   if (projected || !nodeEditor.isMovingGraph) {
     previews.draw(graph, () => nodeEditor.isMovingGraph ? [] : nodeEditor.visiblePreviews(), rafAbsNow, cycle, cps, previewTime,
-      ratio, nodeEditor.previewNode, projected, nodeEditor.previewTrimFrame);
+      ratio, nodeEditor.previewNode, projected, nodeEditor.previewTrimFrame, canvas);
   }
 }
 document.addEventListener("visibilitychange", scheduleFrame);
@@ -414,6 +414,7 @@ const nodeEditor = new NodeEditor(nodeHost, {
       previewTime.advance(playback.cycle, playback.cps, now);
       evalController.screens = next.screens;
       evalController.namedScreens = next.namedScreens;
+      previews.refreshSceneSnapshot();
       session.live = graph;
       syncPreviewTime(now, restart);
       previewTime.alignNodes(activeTimeNodes, liveTime, now);

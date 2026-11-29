@@ -93,8 +93,8 @@ export function nextAutoModName(): string {
 
 /** Mint the next auto-render FBO name (`.render()` bake). Same stability
  *  guarantees as {@link nextAutoModName}. */
-export function nextAutoRenderName(): string {
-  return `${AUTO_RENDER_PREFIX}${autoRenderIndex++}`;
+export function nextAutoRenderName(prefix = AUTO_RENDER_PREFIX): string {
+  return `${prefix}${autoRenderIndex++}`;
 }
 
 /**

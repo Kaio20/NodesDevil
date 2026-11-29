@@ -1,9 +1,8 @@
 import { CYCLES_PER_SECOND, normalizeFrameOffset } from "./config";
 import { clampUnit, colorCss, colorFromCss, isColorValue } from "./color-value";
-import { gradientSampler } from "./gradient";
 import { EFFECT_FIELDS, fieldsToBakeBefore } from "./effect-fields";
 import {
-  expressionOperations, fftBands, inputsFor, isFontVariation, isPixelOutput, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputNodesInLayerOrder, outputType,
+  acceptsPixelField, expressionOperations, fftBands, inputsFor, isFontVariation, isPixelOutput, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputNodesInLayerOrder, outputType,
   pitchClasses, playbackCycles, rampInterpolation, rampStops, sequenceCyclesId, signalGraph, testCardStrips, VIDEO_TEST_CARD,
   type Band, type Graph, type GraphEdge, type GraphNode, type Literal,
 } from "./node-graph";
@@ -204,7 +203,13 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
       }
       if (!result && renderColor) result = imageColor(read(id, output));
       if (!result) {
-        result = isPixelOutput(graph, node, output) ? fallback(node, output) : translate(node, output) ?? fallback(node, output);
+        const samplesField = inputsFor(graph, node).some(socket => {
+          if (socket.type !== "number" || acceptsPixelField(node, socket.id)) return false;
+          const edge = inputs.get(id)?.get(socket.id);
+          const source = edge && nodes.get(edge.from);
+          return source && isPixelOutput(graph, source, edge.output);
+        });
+        result = samplesField || isPixelOutput(graph, node, output) ? fallback(node, output) : translate(node, output) ?? fallback(node, output);
       }
       if (result.literal === undefined && (counts.get(key) ?? 0) > 1 && (result.methods.length || result.source.includes("("))) {
         const name = `pattern${++variableIndex}`;
@@ -449,14 +454,13 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         const stops = rampStops(node);
         const factor = incoming?.get("factor");
         const source = factor && nodes.get(factor.from);
-        if (output === "mask" || (factor && (output === "alpha" || (source && isPixelOutput(graph, source, factor.output)))) ||
+        if (output === "mask" || (factor && source && isPixelOutput(graph, source, factor.output)) ||
             stops.some(stop => incoming?.has(stop.id))) return;
         const gradient = { interpolation: rampInterpolation(node), stops: stops.map(({ id, position }) => {
           const color = required(id).literal;
           if (!isColorValue(color)) throw new IncompleteGraph();
           return { position, color: color.hex, alpha: color.alpha };
         }) };
-        if (output === "alpha") return literal(gradientSampler(gradient)(Number(required("factor").literal))[3]);
         const image = input("image");
         return image ? method(method(image, "colorRamp", invoke("pure", expression(codeLiteral(gradient)))), "render")
           : invoke("pure", expression(codeLiteral({ _type: "gradient", gradient })));

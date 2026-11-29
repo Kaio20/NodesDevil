@@ -15,6 +15,7 @@ import { catalogTexture } from "./texture-library";
 import { CYCLES_PER_SECOND, getRuntimeCps, MAX_SOURCES_PER_FRAME, setRuntimeCps } from "./config";
 import { createMetrics } from "./frame-metrics";
 import { FrameRenderer } from "./renderer";
+import { AUTO_PIXEL_SAMPLE_PREFIX } from "./renderer-interface";
 import { WebGLRenderer } from "./webgl-renderer";
 import { createVideoPoolManager } from "./video-pool-manager";
 import { hashStr, withLayoutCounter } from "./layout-counter";
@@ -23,7 +24,7 @@ import { acceptsPixelField, expressionInputType, expressionOperations, fftBands,
 import { gradientSampler, type Gradient } from "./gradient";
 import { renderBeforeEffect } from "./effects-controls";
 import { clampUnit, colorCss, colorFromCss, colorHex, isColorValue, rgbFromHex, rgbHex, whiteColor, type ColorValue } from "./color-value";
-import type { PixelExpression, PixelOperator, PixelRaster } from "./pixel-field";
+import type { PixelExpression, PixelOperator, PixelRaster, PixelSample } from "./pixel-field";
 import { index, indexCycle } from "./index-patterns";
 import "./shuffle-stack";
 import { NodeMotions, NodeTime, NodeTransport, wrapCycle } from "./node-transport";
@@ -53,9 +54,10 @@ class PixelField {
 
 type UniformValue = Pattern | Literal;
 type Value = UniformValue | PixelField;
-type PreviewValue = { layer: string } | { value: Value; elapsed?: boolean } | { error: string } | { empty: true };
+type PreviewValue = { layer: string; sceneStill?: boolean } | { value: Value; elapsed?: boolean } | { error: string } | { empty: true };
 const sceneSource = /(?:^|[\s<\[,(])(?:all|prev)(?=$|[\s>\],):*?!/@])/;
 const scenePreviewMessage = "This source uses the full scene. Run to see it in Output.";
+const sceneStillMessage = "Still from Output. Effects are previewed on this fixed frame. Run to see live feedback in Output.";
 const waveforms: Record<string, Pattern> = { sine, cosine, saw, tri, square, isaw };
 const rampPreview = "rampPreview";
 
@@ -197,6 +199,7 @@ interface RuntimeContext {
   motions: NodeMotions;
   incoming: Map<string, GraphEdge>;
   nodes: Map<string, GraphNode>;
+  sceneStill: () => HTMLCanvasElement;
 }
 
 export class NodeInputError extends Error {
@@ -208,29 +211,58 @@ export class NodeInputError extends Error {
 function buildValues(
   graph: Graph, preview: boolean,
   transport = new NodeTransport(), motions = new NodeMotions(new NodeTime(graphTempoRate(graph), 0, graphTimeUpdates(graph))),
+  pixelSamples = new Map<string, PixelSample>(),
+  getSceneStill?: () => HTMLCanvasElement | undefined,
 ) {
   const values = new Map<string, Value>();
+  const uniformFields = new Map<PixelField, Pattern>();
   const visiting = new Set<string>();
+  const readStack: string[] = [];
+  const sceneReads = new Set<string>();
+  const markScene = () => { for (const key of readStack) sceneReads.add(key); };
+  const sceneStill = () => {
+    const still = getSceneStill?.();
+    if (!still) throw new Error(scenePreviewMessage);
+    markScene();
+    return still;
+  };
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   const incoming = new Map(graph.edges.map(edge => [edge.to + ":" + edge.input, edge]));
   const setters = new Map(graph.nodes.filter(node => isVariableSetter(graph, node)).map(node => [node.data.variable, node]));
+  const sampleField = (field: PixelField, edge: GraphEdge) => {
+    const cached = uniformFields.get(field);
+    if (cached) return cached;
+    const key = JSON.stringify([edge.from, edge.output]);
+    const sample = pixelSamples.get(key) ?? {};
+    pixelSamples.set(key, sample);
+    registerAutoHidden(nextAutoRenderName(AUTO_PIXEL_SAMPLE_PREFIX), field.signal
+      .filterValues((expression: PixelExpression) => typeof expression !== "number")
+      .withValue((expression: PixelExpression) => ({ _type: "pixelSample", expression, sample })));
+    const signal = field.signal.withValue((expression: PixelExpression) => typeof expression === "number" ? expression : sample.value);
+    uniformFields.set(field, signal);
+    return signal;
+  };
   const read = (id: string, output?: string): Value => {
     const key = JSON.stringify([id, output]);
     const cached = values.get(key);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) {
+      if (sceneReads.has(key)) markScene();
+      return cached;
+    }
     const node = nodes.get(id);
     if (!node) throw new Error("A connected node is missing.");
     if (visiting.has(id)) throw new Error("This connection creates a cycle.");
     visiting.add(id);
+    readStack.push(key);
     try {
-      const factorEdge = node.kind === "colorRamp" && output !== "alpha" && output !== rampPreview
+      const factorEdge = node.kind === "colorRamp" && output !== rampPreview
         ? incoming.get(node.id + ":factor") : undefined;
       const factorSource = factorEdge && nodes.get(factorEdge.from);
-      const spatialFactor = factorSource && isPixelOutput(graph, factorSource, factorEdge.output);
+      const useFactor = factorSource && (output === "mask" || isPixelOutput(graph, factorSource, factorEdge.output));
       const inputs = Object.fromEntries(inputsFor(graph, node).flatMap(socket => {
         const source = incoming.get(node.id + ":" + socket.id);
-        if (node.kind === "colorRamp" && socket.id === "factor" && (output === rampPreview || (output !== "alpha" && !spatialFactor))) return [];
-        if (node.kind === "colorRamp" && socket.id === "image" && (output === rampPreview || output === "alpha" || spatialFactor)) return [];
+        if (node.kind === "colorRamp" && socket.id === "factor" && !useFactor) return [];
+        if (node.kind === "colorRamp" && socket.id === "image" && (output === rampPreview || useFactor)) return [];
         if (node.kind === "variable" && !source) return [];
         let value = source ? read(source.from, source.output) : node.data[socket.id] ?? socket.default;
         if (source && (socket.type === "visual" || source.legacyTextInput) && outputType(graph, nodes.get(source.from)!, source.output) === "color") {
@@ -239,10 +271,13 @@ function buildValues(
         if (value !== undefined) {
           if (value instanceof PixelField) {
             if (!acceptsPixelField(node, socket.id)) {
-              throw new NodeInputError(`${socket.label} needs one value for the whole frame.`, node.id, socket.id);
+              if (!source || socket.type !== "number") throw new NodeInputError(`${socket.label} needs one value for the whole frame.`, node.id, socket.id);
+              const initial = Number(node.data[socket.id] ?? socket.default ?? 0);
+              value = sampleField(value, source).withValue((item: number | undefined) => item ?? initial);
+            } else {
+              if (socket.unitInterval) value = value.map(item => ({ kind: "clamp", value: item }));
+              return [[socket.id, value] as const];
             }
-            if (socket.unitInterval) value = value.map(item => ({ kind: "clamp", value: item }));
-            return [[socket.id, value] as const];
           }
           // withValue preserves per-event sampling for random signal sources.
           if (socket.unitInterval) value = reify(value).withValue((item: unknown) => clampUnit(Number(item)));
@@ -251,12 +286,13 @@ function buildValues(
         if (socket.optional) return [];
         throw new NodeInputError(`${socket.label} needs a connection.`, node.id, socket.id);
       }));
-      const value = withLayoutCounter(hashStr(node.id), () => buildNode(node, inputs, graph, preview, setters, read, { transport, motions, incoming, nodes }, output));
+      const value = withLayoutCounter(hashStr(node.id), () => buildNode(node, inputs, graph, preview, setters, read,
+        { transport, motions, incoming, nodes, sceneStill }, output));
       values.set(key, value);
       return value;
-    } finally { visiting.delete(id); }
+    } finally { readStack.pop(); visiting.delete(id); }
   };
-  return read;
+  return { read, usesSceneStill: (id: string, output?: string) => sceneReads.has(JSON.stringify([id, output])) };
 }
 
 function buildNode(
@@ -346,12 +382,16 @@ function buildNode(
     }
     case "convert": return convertValue(mode, input[modeFor(node)!.inputs![0].id]);
     case "previousFrame":
-      if (preview) throw new Error(scenePreviewMessage);
+      if (preview) return pure({ _type: "previewStill", canvas: context.sceneStill() });
       return s(reify(input.framesAgo).withValue((value: unknown) => ["prev", value])) as Pattern;
     case "screen": {
       const expression = input.pattern instanceof Pattern ? input.pattern : String(input.pattern);
-      if (preview && typeof expression === "string" && sceneSource.test(expression)) throw new Error(scenePreviewMessage);
-      return s(expression) as Pattern;
+      const signal = s(expression) as Pattern;
+      if (!preview || typeof expression !== "string" || !sceneSource.test(expression)) return signal;
+      const canvas = context.sceneStill();
+      return signal.withValue((event: { _type?: string; src?: string }) =>
+        event?._type === "pattern" && (event.src === "prev" || event.src === "all")
+          ? { ...event, _type: "previewStill", canvas } : event);
     }
     case "qr": return qr(input.payload as string | Pattern) as Pattern;
     case "vignette": return vignette(input.value as number | Pattern) as Pattern;
@@ -409,23 +449,26 @@ function buildNode(
         return previous;
       });
       const { factor } = input;
-      if (factor instanceof PixelField && (output === "alpha" || output === "mask")) {
-        return new PixelField(ramp.fmap((gradient: Gradient) => (value: PixelExpression): PixelExpression =>
-          ({ kind: "rampAlpha", gradient, value })).appBoth(factor.signal));
+      if (output === "mask" && factor !== undefined) {
+        if (factor instanceof PixelField) {
+          return new PixelField(ramp.fmap((gradient: Gradient) => (value: PixelExpression): PixelExpression =>
+            ({ kind: "rampAlpha", gradient, value })).appBoth(factor.signal));
+        }
+        let sampled: Gradient | undefined;
+        let sample: ReturnType<typeof gradientSampler>;
+        return new PixelField(ramp.fmap((gradient: Gradient) => {
+          if (sampled !== gradient) { sample = gradientSampler(gradient); sampled = gradient; }
+          const current = sample;
+          return (factor: number) => current(factor)[3];
+        }).appBoth(reify(factor)));
       }
-      if (output !== "alpha") {
-        const result = factor instanceof PixelField ? fieldImage(factor, ramp)
-          : image ? call(call(image, "colorRamp", ramp), "render")
-          : ramp.fmap((gradient: Gradient) => ({ _type: "gradient", gradient }));
-        return output === "mask" ? imageField(result, "alpha") : result;
+      if (output === "mask" && !image) {
+        return new PixelField(ramp.withValue((gradient: Gradient): PixelExpression => ({ kind: "gradientAlpha", gradient })));
       }
-      let sampled: Gradient | undefined;
-      let sample: ReturnType<typeof gradientSampler>;
-      return ramp.fmap((gradient: Gradient) => {
-        if (sampled !== gradient) { sample = gradientSampler(gradient); sampled = gradient; }
-        const current = sample;
-        return (factor: number) => current(factor)[3];
-      }).appBoth(reify(factor));
+      const result = factor instanceof PixelField ? fieldImage(factor, ramp)
+        : image ? call(call(image, "colorRamp", ramp), "render")
+        : ramp.fmap((gradient: Gradient) => ({ _type: "gradient", gradient }));
+      return output === "mask" ? imageField(result, "alpha") : result;
     }
     case "waveform": return waveforms[mode ?? "sine"];
     case "pointer": return output === "y" ? mouseY : mouseX;
@@ -617,12 +660,12 @@ function sourceVideoDuration(signal: Value, cycle: number) {
 function registerGraph(
   draft: Graph, targets?: readonly PreviewTarget[], transport?: NodeTransport,
   motions = new NodeMotions(new NodeTime(graphTempoRate(draft), 0, graphTimeUpdates(draft))),
-  trimFrame?: TrimFramePreview,
+  trimFrame?: TrimFramePreview, pixelSamples?: Map<string, PixelSample>, sceneStill?: () => HTMLCanvasElement | undefined,
 ) {
   const graph = signalGraph(draft);
   const outputs = outputNodesForEvaluation(draft);
   const previews = new Map<string, PreviewValue>();
-  const read = buildValues(graph, targets !== undefined, transport, motions);
+  const { read, usesSceneStill } = buildValues(graph, targets !== undefined, transport, motions, pixelSamples, sceneStill);
   let tempo: Value = graph.tempoRate === undefined ? graph.tempo ?? CYCLES_PER_SECOND * 60 : CYCLES_PER_SECOND * 60;
   const tempoNode = graph.nodes.filter(node => node.kind === "tempo").at(-1);
   if (tempoNode) {
@@ -659,7 +702,7 @@ function registerGraph(
             });
           }
           registerAutoHidden(layer, image);
-          previews.set(key, { layer });
+          previews.set(key, { layer, sceneStill: usesSceneStill(id) });
         } else previews.set(key, { value, elapsed: node.kind === "time" });
       } catch (error) {
         previews.set(key, { error: error instanceof Error ? error.message : String(error) });
@@ -673,11 +716,12 @@ function registerGraph(
   return { tempo: tempo as number | Pattern, previews, motions };
 }
 
-function compile(draft: Graph, targets?: readonly PreviewTarget[], transport?: NodeTransport, motions?: NodeMotions, trimFrame?: TrimFramePreview) {
+function compile(draft: Graph, targets?: readonly PreviewTarget[], transport?: NodeTransport, motions?: NodeMotions,
+  trimFrame?: TrimFramePreview, pixelSamples?: Map<string, PixelSample>, sceneStill?: () => HTMLCanvasElement | undefined) {
   const previous = snapshotRegistry();
   resetRegistry();
   try {
-    const result = registerGraph(draft, targets, transport, motions, trimFrame);
+    const result = registerGraph(draft, targets, transport, motions, trimFrame, pixelSamples, sceneStill);
     const screens = collectScreens();
     const namedScreens = getNamedScreenIndices();
     return { ...result, screens, namedScreens, registry: snapshotRegistry() };
@@ -688,7 +732,7 @@ export function compileLiveGraph(graph: Graph, transport?: NodeTransport, motion
 
 export function registerLiveGraph(graph: Graph) { return registerGraph(graph).tempo; }
 
-export function readLiveGraph(graph: Graph) { return buildValues(signalGraph(graph), false); }
+export function readLiveGraph(graph: Graph) { return buildValues(signalGraph(graph), false).read; }
 
 export interface PreviewTarget {
   id: string;
@@ -711,11 +755,13 @@ export interface TrimFramePreview {
 
 export class NodePreviews {
   private canvas?: HTMLCanvasElement;
+  private sceneSnapshot?: HTMLCanvasElement;
   private renderer?: WebGLRenderer;
   private frameRenderer?: FrameRenderer;
   private pool?: ReturnType<typeof createVideoPoolManager>;
   private transport = new NodeTransport();
   private graph?: Graph;
+  private readonly pixelSamples = new Map<string, PixelSample>();
   private result?: ReturnType<typeof compile>;
   private signature = "";
   private nextFrame = 0;
@@ -725,7 +771,7 @@ export class NodePreviews {
   private unavailable = false;
 
   draw(graph: Graph, visibleTargets: () => PreviewTarget[], now: number, cycle: number, cps: number, time: NodeTime, ratio: number,
-    priority?: string, pinned?: PreviewTarget, trimFrame?: TrimFramePreview) {
+    priority?: string, pinned?: PreviewTarget, trimFrame?: TrimFramePreview, sceneSource?: HTMLCanvasElement) {
     if (now < this.nextFrame) return;
     this.nextFrame = now + 1000 / 15;
     const visible = visibleTargets();
@@ -737,6 +783,7 @@ export class NodePreviews {
     if (!visible.length && !pinned) {
       this.idleSince ||= now;
       if (this.renderer && now - this.idleSince > 5000) this.dispose();
+      this.refreshSceneSnapshot();
       this.result = undefined;
       return;
     }
@@ -754,9 +801,11 @@ export class NodePreviews {
     }
     this.transport.advance(cycle, cps, now);
     if (!this.result || this.graph !== graph || this.signature !== signature) {
+      if (this.graph !== graph) this.pixelSamples.clear();
       this.graph = graph;
       this.signature = signature;
-      this.result = compile(graph, batch, this.transport, new NodeMotions(time, this.result?.motions, cycle), trimFrame);
+      this.result = compile(graph, batch, this.transport, new NodeMotions(time, this.result?.motions, cycle), trimFrame,
+        this.pixelSamples, () => this.captureSceneSnapshot(sceneSource));
     }
     const result = this.result;
     result.motions.advance(cycle);
@@ -779,6 +828,27 @@ export class NodePreviews {
       setRuntimeCps(previousCps);
       restoreRegistry(registry);
     }
+  }
+
+  private captureSceneSnapshot(source?: HTMLCanvasElement) {
+    if (this.sceneSnapshot) return this.sceneSnapshot;
+    if (!source?.width || !source.height) return;
+    const scale = Math.min(1, 640 / Math.max(source.width, source.height));
+    const still = document.createElement("canvas");
+    still.width = Math.max(1, Math.round(source.width * scale));
+    still.height = Math.max(1, Math.round(source.height * scale));
+    const ctx = still.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(source, 0, 0, still.width, still.height);
+    this.sceneSnapshot = still;
+    return still;
+  }
+
+  refreshSceneSnapshot() {
+    if (!this.sceneSnapshot) return;
+    this.renderer?.releaseSource(this.sceneSnapshot);
+    this.sceneSnapshot = undefined;
+    this.result = undefined;
   }
 
   private prepareRenderer(ratio: number) {
@@ -823,9 +893,10 @@ export class NodePreviews {
       return;
     }
     if ("error" in preview) {
+      if (target.canvas) target.canvas.hidden = true;
       if (target.gradient) target.showRamp?.();
       target.gradient = undefined;
-      target.status.textContent = preview.error;
+      if (target.status.textContent !== preview.error) target.status.textContent = preview.error;
       return;
     }
     if ("layer" in preview) {
@@ -840,7 +911,8 @@ export class NodePreviews {
       context.drawImage(this.canvas, 0, 0);
       target.canvas.hidden = false;
       target.samples.length = 0;
-      target.status.textContent = "";
+      const message = preview.sceneStill ? sceneStillMessage : "";
+      if (target.status.textContent !== message) target.status.textContent = message;
       return;
     }
     const dynamic = preview.value instanceof Pattern;
@@ -909,7 +981,9 @@ export class NodePreviews {
       for (const item of this.frameRenderer.activeVideoEls.splice(0)) this.pool.destroyVideoEl(item);
       for (const list of this.pool.freeVideoPool.values()) for (const item of list) this.pool.destroyVideoEl(item);
     }
+    this.refreshSceneSnapshot();
     this.renderer?.dispose();
+    this.pixelSamples.clear();
     this.canvas = this.renderer = this.frameRenderer = this.pool = undefined;
   }
 }

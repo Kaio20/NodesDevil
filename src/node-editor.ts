@@ -8,7 +8,7 @@ import { setSidebarDropReceiver, type SidebarDropOptions } from "./node-sidebar-
 import { getAllEntries, isTexture, mediaNodeDrop, type MediaEntry } from "./media-registry";
 import { onVideoMetadata, videoDuration } from "./node-video";
 import { catalogTexture, getTexturePacks, useCatalogTexture } from "./texture-library";
-import { FONT_AXES } from "./font-list";
+import { availableFonts, FONT_AXES } from "./font-list";
 import { referenceForNode, type RefEntry } from "./reference";
 import { setupNodeTooltip } from "./node-tooltip";
 import { bindNumberDrag, trackPointerDrag } from "./node-number-input";
@@ -40,7 +40,8 @@ interface Point { x: number; y: number }
 interface Port { node: string; input?: string; output?: string }
 interface PendingCable { fixedPorts: Port[]; detached: GraphEdge[] }
 interface Insertion { edge: GraphEdge; spliced: boolean; input?: string; output?: string; atPort?: boolean; padded?: boolean }
-interface CableInsertion { node: string; edge: GraphEdge; point: Point }
+interface NodePlacement { node: string; edge?: GraphEdge; point?: Point }
+interface NodeBounds { left: number; top: number; right: number; bottom: number }
 interface NodeAttachment { graph: Graph; edge?: GraphEdge }
 type AttachNode = (graph: Graph, node: GraphNode) => NodeAttachment | undefined;
 interface MenuVariant { drop: NodeDrop; label: string; search: string[] }
@@ -48,6 +49,7 @@ interface MenuChoice { drop: NodeDrop; name: string; category: string; search: s
 const svgNamespace = "http://www.w3.org/2000/svg";
 const portDropPadding = 10;
 const alignedNodeGap = 24;
+const pastedNodeOffset = 32;
 const typeLabels: Record<ValueType, string> = { visual: "Image", textLayer: "Text", number: "Float", text: "String", boolean: "Boolean", color: "Color" };
 const portColor = (type: ValueType) => `var(--nd-color-${type === "textLayer" ? "text" : type === "text" ? "string" : type})`;
 const categoryIcons: Record<string, string> = {
@@ -80,7 +82,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
   return el;
 }
 
-function button(label: string, action: () => void, className = "nd-button") {
+function button(label: string, action: (event: MouseEvent) => void, className = "nd-button") {
   const el = element("button", className, label);
   el.type = "button";
   el.addEventListener("click", action);
@@ -293,6 +295,7 @@ export class NodeEditor {
   private past: Graph[] = [];
   private future: Graph[] = [];
   private selected = new Set<string>();
+  private clipboard?: { graph: Graph; offset: number };
   private lastSelectedNodeId?: string;
   private selectedEdge?: GraphEdge;
   private nodeZIndices = new Map<string, number>();
@@ -363,10 +366,11 @@ export class NodeEditor {
     options.bindProjectionToggle(projection);
     const output = button("Open Output", options.openOutput);
     output.prepend(phosphorIcon("paper-plane-tilt"), " ");
+    const editing = element("div", "nd-edit-controls");
+    editing.append(brand, add, variablesControl, this.undoButton, this.redoButton);
     const playback = element("div", "nd-playback-controls");
-    playback.append(projection, this.makeRunButton(), this.status);
-    top.append(brand, add, variablesControl, this.undoButton, this.redoButton,
-      playback, output);
+    playback.append(this.status, this.makeRunButton(), projection, output);
+    top.append(editing, playback);
     const navigation = element("div", "nd-navigation");
     navigation.append(iconButton("minus", "Zoom out", () => this.centerZoom(1 / 1.2)), this.zoomLabel,
       iconButton("plus", "Zoom in", () => this.centerZoom(1.2)), button("Frame All", () => this.fit()),
@@ -574,7 +578,7 @@ export class NodeEditor {
     return run;
   }
 
-  private change(graph: Graph, layoutOnly = false, recordHistory = true, insertion?: CableInsertion) {
+  private change(graph: Graph, layoutOnly = false, recordHistory = true, placement?: NodePlacement) {
     const previous = this.graph;
     if (recordHistory) {
       this.past.push(previous);
@@ -583,7 +587,7 @@ export class NodeEditor {
     this.future.length = 0;
     this.graph = layoutOnly ? graph : pruneRoutingNodes(graph);
     if (layoutOnly) this.layoutSources.set(graph, this.contentGraph(previous));
-    this.graphChanged(previous, insertion);
+    this.graphChanged(previous, placement);
   }
 
   private undo() {
@@ -631,7 +635,7 @@ export class NodeEditor {
     if (changed && this.applied && this.contentGraph(this.applied) === this.contentGraph(previous)) this.applied = this.graph;
   }
 
-  private graphChanged(previous: Graph, insertion?: CableInsertion) {
+  private graphChanged(previous: Graph, placement?: NodePlacement) {
     const rate = graphTempoRate(this.graph);
     const updates = graphTimeUpdates(this.graph);
     const timingOnly = previous.nodes === this.graph.nodes && previous.edges === this.graph.edges &&
@@ -643,9 +647,9 @@ export class NodeEditor {
       this.status.classList.remove("error");
       this.clearInputError();
     }
-    if (insertion) this.render(insertion);
+    if (placement) this.render(placement);
     this.save();
-    if (insertion) return;
+    if (placement) return;
     if (timingOnly) {
       for (const field of this.timeRateFields) {
         if (field.valueAsNumber !== rate) field.value = String(rate);
@@ -688,7 +692,7 @@ export class NodeEditor {
 
   private save() { this.options.save(this.graph, this.view); }
 
-  private render(insertion?: CableInsertion) {
+  private render(placement?: NodePlacement) {
     this.clearChoicePreview();
     this.clearTrimPreview();
     this.dismissTooltip();
@@ -708,7 +712,7 @@ export class NodeEditor {
     else if (this.lastSelectedNodeId && !this.cards.has(this.lastSelectedNodeId)) this.lastSelectedNodeId = undefined;
     if (this.selectedEdge && !this.graph.edges.includes(this.selectedEdge)) this.selectedEdge = undefined;
     this.transform(false);
-    if (insertion) this.spaceInsertedNode(insertion);
+    if (placement) this.placeInsertedNode(placement);
     this.drawWires();
     this.refreshHistory();
     if (!this.variables.hidden) this.renderVariables();
@@ -775,7 +779,9 @@ export class NodeEditor {
     const activeMode = modeFor(node);
     const { entry, summary } = referenceForNode(node.kind, activeMode);
     const title = entry
-      ? button(label, () => this.options.openReference(entry), "nd-node-title")
+      ? button(label, event => {
+        if (!event.shiftKey || event.detail === 0) this.options.openReference(entry);
+      }, "nd-node-title")
       : element("span", "nd-node-title", label);
     if (variableName && variableName.length > 3) {
       title.classList.add("nd-variable-title");
@@ -911,7 +917,8 @@ export class NodeEditor {
     }
     for (const [index, socket] of inputs.entries()) {
       const fontAxis = node.kind === "fontAxis" && socket.id === "tag";
-      const row = element(fontAxis || socket.type === "color" ? "div" : "label", "nd-port-row");
+      const fontFamily = node.kind === "textStyle" && socket.id === "family";
+      const row = element(fontAxis || fontFamily || socket.type === "color" ? "div" : "label", "nd-port-row");
       const shownType = node.kind === "expression" ? expressionInputType(this.graph, node, socket.id) ??
         (outputType(this.graph, node) && socket.type) : socket.type;
       if (shownType) row.dataset.type = shownType;
@@ -950,6 +957,12 @@ export class NodeEditor {
         }, socket.optional, value !== undefined));
       } else if (fontAxis && !connected) {
         row.append(this.fontAxisField(node, String(node.data.tag ?? socket.default)));
+      } else if (fontFamily && !connected) {
+        const value = String(node.data.family ?? "");
+        const choices: SelectChoice[] = [["", "Inherit"], ...availableFonts.map(({ family }): SelectChoice => [family, family])];
+        if (!choices.some(([family]) => family === value)) choices.push([value, value]);
+        row.append(nodeChoiceField(choices, value, socket.label,
+          family => this.editLiteral(node.id, socket.id, family || undefined, true)).field);
       } else if (!connected && socket.choices) {
         const value = String(node.data[socket.id] ?? socket.default ?? "");
         const choices = socket.choices.map<SelectChoice>(choice => [choice, choice]);
@@ -1505,7 +1518,10 @@ export class NodeEditor {
       hit.addEventListener("contextmenu", event => {
         event.preventDefault(); event.stopPropagation();
         const pos = this.local(event.clientX, event.clientY);
-        this.showMenu(pos, [button("Disconnect", () => { this.closeMenu(); this.removeEdge(edge); })]);
+        this.showMenu(pos, [
+          button("Add Node", () => this.openMenu(pos, { node: edge.from, output: edge.output }, undefined, [edge]), "nd-menu-item"),
+          button("Disconnect", () => { this.closeMenu(); this.removeEdge(edge); }, "nd-menu-item"),
+        ]);
       });
       paths.append(path, hit, insertHit);
       this.edgePaths.push({ edge, path, hit, insertHit });
@@ -1573,6 +1589,66 @@ export class NodeEditor {
     this.nodeZIndices.set(id, zIndex);
     const card = this.cards.get(id);
     if (card) card.style.zIndex = String(zIndex);
+  }
+
+  private copySelectedNodes() {
+    const nodes = this.graph.nodes.filter(node => this.selected.has(node.id));
+    if (!nodes.length) return false;
+    const edges = this.graph.edges.filter(edge => this.selected.has(edge.from) && this.selected.has(edge.to));
+    const references = new Set(nodes.filter(node => node.kind === "variable").map(node => node.data.variable));
+    const variables = this.graph.variables.filter(variable => references.has(variable.id));
+    const graph = keepCompatibleEdges({ nodes, edges, variables });
+    if (!graph.nodes.length) return false;
+    this.clipboard = { graph, offset: 0 };
+    return true;
+  }
+
+  private pasteNodes() {
+    if (!this.clipboard) return;
+    const { graph } = this.clipboard;
+    this.clipboard.offset += pastedNodeOffset;
+    const { offset } = this.clipboard;
+    const nodes = graph.nodes.map(node => makeNode(node.kind, node.x + offset, node.y + offset, { ...node.data }));
+    const ids = new Map(graph.nodes.map((node, index) => [node.id, nodes[index].id]));
+    const edges = graph.edges.map(edge => ({ ...edge, from: ids.get(edge.from)!, to: ids.get(edge.to)! }));
+
+    // A pasted Set with its input needs its own variable. A Get by itself can still read the original.
+    const setters = new Set(graph.nodes.filter(node => isVariableSetter(graph, node)).map(node => node.data.variable));
+    const variables = [...this.graph.variables];
+    const names = new Set(variables.map(variable => variable.name));
+    const variableIds = new Map<string, string>();
+    for (const variable of graph.variables) {
+      if (!setters.has(variable.id) && variables.some(item => item.id === variable.id && item.type === variable.type)) continue;
+      let name = variable.name;
+      for (let suffix = 2; names.has(name); suffix++) name = `${variable.name} ${suffix}`;
+      const id = crypto.randomUUID();
+      names.add(name);
+      variables.push({ ...variable, id, name });
+      variableIds.set(variable.id, id);
+    }
+    for (const node of nodes) {
+      if (node.kind === "variable" && typeof node.data.variable === "string") {
+        node.data.variable = variableIds.get(node.data.variable) ?? node.data.variable;
+      }
+      if (node.kind === "createVariable" && typeof node.data.targetNode === "string") {
+        const target = ids.get(node.data.targetNode);
+        if (target) node.data.targetNode = target;
+        else {
+          delete node.data.targetNode;
+          delete node.data.targetInput;
+        }
+      }
+    }
+
+    this.selectNodes(ids.values());
+    for (const node of nodes) this.selectNode(node.id, true);
+    this.change({
+      ...this.graph,
+      nodes: [...this.graph.nodes, ...nodes],
+      edges: edges.length ? [...this.graph.edges, ...edges] : this.graph.edges,
+      variables: variableIds.size ? variables : this.graph.variables,
+    });
+    this.viewport.focus();
   }
 
   private alignSelectedNodes() {
@@ -1698,6 +1774,13 @@ export class NodeEditor {
     const node = this.graph.nodes.find(item => item.id === id);
     const card = this.cards.get(id);
     if (!node || !card) return;
+    if (event.shiftKey) {
+      const next = new Set(this.selected);
+      if (!next.delete(id)) next.add(id);
+      this.selectNodes(next);
+      if (next.has(id)) this.selectNode(id, true);
+      return;
+    }
     this.selectNode(id, true);
     const moving = this.selected;
     const nodes = this.graph.nodes.filter(item => moving.has(item.id));
@@ -1738,7 +1821,9 @@ export class NodeEditor {
         if (next) { this.change(next); return; }
       }
       const next = insertion ? insertNodeOnEdge(this.graph, node, insertion.edge, insertion.input, insertion.output)?.graph ?? this.graph : this.graph;
-      this.change({ ...next, nodes: next.nodes.map(item => moving.has(item.id) ? { ...item, x: item.x + dx, y: item.y + dy } : item) }, next === this.graph);
+      const placement = next !== this.graph && insertion ? { node: id, edge: insertion.edge } : undefined;
+      this.change({ ...next, nodes: next.nodes.map(item => moving.has(item.id) ? { ...item, x: item.x + dx, y: item.y + dy } : item) },
+        next === this.graph, true, placement);
     });
   }
 
@@ -1764,11 +1849,11 @@ export class NodeEditor {
     return nearby;
   }
 
-  private insertionAt(node: GraphNode, point: Point, under?: Element, movingPort?: Port): Insertion | undefined {
+  private insertionAt(node: GraphNode, point: Point, under?: Element, movingPort?: Port, graph = this.graph): Insertion | undefined {
     if (isCablePoint(node) || node.kind === "convert" || !under || !this.viewport.contains(under) || under.closest(".nd-navigation,.nd-menu,.nd-variables")) return;
     const resolve = (edge: GraphEdge): Insertion | undefined => {
       const output = movingPort && !movingPort.input ? movingPort.output ?? "" : undefined;
-      const result = insertNodeOnEdge(this.graph, node, edge, movingPort?.input, output);
+      const result = insertNodeOnEdge(graph, node, edge, movingPort?.input, output);
       if (result && (!movingPort || movingPort.input || result.spliced)) {
         return { edge, spliced: result.spliced, input: movingPort?.input, output };
       }
@@ -1827,83 +1912,92 @@ export class NodeEditor {
   private commitInsertion() {
     const insertion = this.insertion;
     const node = this.singleSelectedNode;
-    const card = node && this.cards.get(node.id);
-    if (!insertion || !node || !card) return;
+    if (!insertion || !node) return;
     const result = insertNodeOnEdge(this.graph, node, insertion.edge, insertion.input, insertion.output);
     if (!result) { this.showInsertion(); return; }
-    const path = insertion.atPort ? this.edgePaths.find(item => item.edge === insertion.edge)?.path : undefined;
-    const point = this.worldPoint(path ? path.getPointAtLength(path.getTotalLength() / 2) : insertion.point);
-    const width = card.offsetWidth;
-    const height = card.offsetHeight;
-    const x = point.x - width / 2;
-    let y = point.y - Math.min(48, height / 2);
-    const neighbors = this.graph.nodes.filter(item => item !== node).sort((a, b) => a.y - b.y);
-    for (const other of neighbors) {
-      const neighbor = this.cards.get(other.id);
-      if (!neighbor || x + width + 12 <= other.x || x >= other.x + neighbor.offsetWidth + 12) continue;
-      if (y + height + 12 > other.y && y < other.y + neighbor.offsetHeight + 12) y = other.y + neighbor.offsetHeight + 12;
-    }
-    this.change({ ...result.graph, nodes: result.graph.nodes.map(item => item === node ? { ...item, x, y } : item) });
+    this.change(result.graph, false, true, { node: node.id, edge: insertion.edge, point: this.worldPoint(insertion.point) });
     this.viewport.focus();
   }
 
-  private spaceInsertedNode({ node: id, edge, point }: CableInsertion) {
+  private placeInsertedNode({ node: id, edge, point }: NodePlacement) {
     const nodes = this.graph.nodes;
-    const node = nodes.find(item => item.id === id);
     const viewport = this.viewport.getBoundingClientRect();
-    const bounds = new Map(nodes.map(item => {
-      const rect = this.cards.get(item.id)!.getBoundingClientRect();
+    const bounds = new Map<string, NodeBounds>();
+    for (const node of nodes) {
+      const card = this.cards.get(node.id);
+      if (!card) continue;
+      const rect = card.getBoundingClientRect();
       const start = this.worldPoint({ x: rect.left - viewport.left, y: rect.top - viewport.top });
       const end = this.worldPoint({ x: rect.right - viewport.left, y: rect.bottom - viewport.top });
-      return [item.id, { left: start.x, top: start.y, right: end.x, bottom: end.y }] as const;
-    }));
-    const card = bounds.get(id), source = bounds.get(edge.from), target = bounds.get(edge.to);
-    if (!node || !card || !source || !target) return;
+      bounds.set(node.id, { left: start.x, top: start.y, right: end.x, bottom: end.y });
+    }
+    const card = bounds.get(id);
+    if (!card) return;
+    const source = edge && bounds.get(edge.from);
+    const target = edge && bounds.get(edge.to);
+    const leftToRight = source && target && target.left >= source.right;
+    const gap = alignedNodeGap;
+    const overlaps = (a: NodeBounds, b: NodeBounds) => a.left < b.right + gap - 0.01 && a.right + gap > b.left + 0.01 &&
+      a.top < b.bottom + gap - 0.01 && a.bottom + gap > b.top + 0.01;
+    const move = (rect: NodeBounds, x: number, y: number): NodeBounds => ({
+      left: rect.left + x, right: rect.right + x, top: rect.top + y, bottom: rect.bottom + y,
+    });
 
-    // Shift the destination and the nodes fed by it as a group.
-    const downstream = new Set<string>();
-    if (!this.graph.edges.includes(edge)) {
-      downstream.add(edge.to);
+    let inserted = card;
+    if (point) {
+      const input = this.graph.edges.find(connection => connection.to === id)?.input;
+      const socket = input && this.portPosition({ node: id, input }, viewport);
+      const x = point.x - (card.left + card.right) / 2;
+      const y = point.y - (socket ? this.worldPoint(socket).y : (card.top + card.bottom) / 2);
+      inserted = move(card, x, y);
+      if (leftToRight && source && source.left < point.x && overlaps(inserted, source)) {
+        inserted = move(inserted, source.right + gap - inserted.left, 0);
+      }
+    }
+
+    const positions = new Map([[id, inserted]]);
+    // Keep the downstream layout together when the original destination blocks a splice.
+    if (edge && target && leftToRight && !this.graph.edges.includes(edge) && overlaps(inserted, target)) {
+      let shift = inserted.right + gap - target.left;
+      const downstream = new Set([edge.to]);
       for (const from of downstream) {
         for (const connection of this.graph.edges) {
           if (connection.from === from) downstream.add(connection.to);
         }
       }
-    }
-    const fixed = [...bounds].filter(([other]) => other !== id && !downstream.has(other)).map(([, rect]) => rect);
-    const width = card.right - card.left;
-    const height = card.bottom - card.top;
-    const gap = alignedNodeGap;
-    const left = Math.max(source.right + gap, Math.min(point.x - width / 2, target.left - width - gap));
-    const right = left + width;
-    const input = this.graph.edges.find(connection => connection.to === id)?.input;
-    const socket = input && this.portPosition({ node: id, input }, viewport);
-    let top = socket ? card.top + point.y - this.worldPoint(socket).y : point.y - height / 2;
-    for (const other of fixed.sort((a, b) => a.top - b.top)) {
-      if (left < other.right + gap && right + gap > other.left && top < other.bottom + gap && top + height + gap > other.top) {
-        top = other.bottom + gap;
+      const chain = [...bounds].filter(([other]) => downstream.has(other)).sort(([, a], [, b]) => b.left - a.left);
+      for (const [, rect] of chain) {
+        if (overlaps(inserted, move(rect, shift, 0))) shift = inserted.right + gap - rect.left;
       }
+      for (const [other, rect] of chain) positions.set(other, move(rect, shift, 0));
     }
 
-    let shift = downstream.size ? Math.max(0, right + gap - target.left) : 0;
-    const blocked: { start: number; end: number }[] = [];
-    for (const other of downstream) {
-      const moving = bounds.get(other)!;
-      if (moving.top < top + height && moving.bottom > top) {
-        blocked.push({ start: left - moving.right - gap, end: right - moving.left + gap });
+    const movedBounds = [...positions.values()];
+    const settled = [...movedBounds];
+    const distance = (rect: NodeBounds) => Math.abs(rect.left - inserted.left) + Math.abs(rect.top - inserted.top);
+    for (const [other, rect] of [...bounds].sort(([, a], [, b]) => distance(a) - distance(b))) {
+      if (positions.has(other)) continue;
+      const blocker = movedBounds.find(placed => overlaps(rect, placed));
+      if (!blocker) { settled.push(rect); continue; }
+      const right = blocker.right + gap - rect.left;
+      const down = blocker.bottom + gap - rect.top;
+      const pushRight = rect.top < blocker.top || (rect.left >= blocker.left && right <= down);
+      let shifted = rect;
+      let hit: NodeBounds | undefined = blocker;
+      while (hit) {
+        shifted = pushRight ? move(shifted, hit.right + gap - shifted.left, 0)
+          : move(shifted, 0, hit.bottom + gap - shifted.top);
+        hit = settled.find(placed => overlaps(shifted, placed));
       }
-      for (const rect of fixed) {
-        if (moving.top >= rect.bottom || moving.bottom <= rect.top || moving.right > rect.left) continue;
-        blocked.push({ start: rect.left - moving.right, end: rect.right - moving.left });
-      }
-    }
-    for (const { start, end } of blocked.sort((a, b) => a.start - b.start)) {
-      if (start < shift && shift < end) shift = end;
+      positions.set(other, shifted);
+      movedBounds.push(shifted);
+      settled.push(shifted);
     }
 
     this.graph = { ...this.graph, nodes: nodes.map(item => {
-      if (item.id !== id && (!shift || !downstream.has(item.id))) return item;
-      const moved = item.id === id ? { ...item, x: item.x + left - card.left, y: item.y + top - card.top } : { ...item, x: item.x + shift };
+      const next = positions.get(item.id), original = bounds.get(item.id);
+      if (!next || !original || next === original) return item;
+      const moved = { ...item, x: item.x + next.left - original.left, y: item.y + next.top - original.top };
       this.positionCard(moved);
       return moved;
     }) };
@@ -2100,18 +2194,22 @@ export class NodeEditor {
     const isFree = (port: Port) => !port.input || !graph.edges.some(edge => edge.to === port.node && edge.input === port.input);
     const acceptsDrop = (port: Port) => isFree(port) && Boolean(this.attach(graph, node, port));
     const target = this.dropPortAt(x, y, under, acceptsDrop);
+    const insertion = !target ? this.insertionAt(node, local, under, undefined, graph) : undefined;
     if (target) {
       // Leave room beside the target card for an automatically attached node.
       point.x += target.input ? -234 : 50;
       point.y -= 34;
-      while (this.graph.nodes.some(item => Math.abs(item.x - point.x) < 190 && Math.abs(item.y - point.y) < 72)) point.y += 80;
     }
-    const canPlace = target ? acceptsDrop(target) : !under.closest(".nd-node,.nd-wire-hit");
+    const canPlace = target ? acceptsDrop(target) : Boolean(insertion) || !under.closest(".nd-node,.nd-wire-hit");
     if (commit) {
-      if (canPlace) this.addAt(options?.prepare?.() ?? drop, point, target ? (graph, node) => {
-        const connected = this.attach(graph, node, target);
+      if (canPlace) this.addAt(options?.prepare?.() ?? drop, point, (graph, node) => {
+        if (insertion) {
+          const result = insertNodeOnEdge(graph, node, insertion.edge, insertion.input, insertion.output);
+          return result && { graph: result.graph, edge: insertion.edge };
+        }
+        const connected = target ? this.attach(graph, node, target) : graph;
         return connected && { graph: connected };
-      } : undefined);
+      });
     } else {
       this.highlight(acceptsDrop);
       if (!options?.hasThumbnail) {
@@ -2171,15 +2269,14 @@ export class NodeEditor {
   }
 
   private addAt(drop: NodeDrop, point: Point, attach?: AttachNode) {
-    const node = makeNode(drop.kind, point.x, point.y, drop.data);
+    const data = drop.kind === "createVariable" ? { type: "text", ...drop.data } : drop.data;
+    const node = makeNode(drop.kind, point.x, point.y, data);
     const graph = { ...this.graph, nodes: [...this.graph.nodes, node] };
     const next: NodeAttachment | undefined = attach ? attach(graph, node) : { graph };
     if (!next) return false;
     this.selectNode(node.id);
     const { edge } = next;
-    const path = edge && this.edgePaths.find(wire => wire.edge === edge)?.path;
-    const anchor = path ? this.worldPoint(path.getPointAtLength(path.getTotalLength() / 2)) : point;
-    this.change(next.graph, false, true, edge && { node: node.id, edge, point: anchor });
+    this.change(next.graph, false, true, { node: node.id, edge, point: edge ? point : undefined });
     const nameInput = node.kind === "createVariable" && this.cards.get(node.id)?.querySelector<HTMLInputElement>("input");
     (nameInput || this.viewport).focus();
     return true;
@@ -2552,8 +2649,8 @@ export class NodeEditor {
   }
 
   private keydown(event: KeyboardEvent) {
-    if (!this.visible) return;
-    const target = event.target as Element;
+    if (!this.visible || !(event.target instanceof Element)) return;
+    const target = event.target;
     if (event.key === "Escape") {
       this.cancelDrag?.();
       if (document.activeElement === this.insertHint) this.viewport.focus();
@@ -2574,12 +2671,23 @@ export class NodeEditor {
       this.run();
     }
     if (target.closest("input,select,textarea,.nd-color-popover,.nd-choice-field") || !this.host.contains(target)) return;
-    if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) {
+    const key = event.key.toLowerCase();
+    const command = event.ctrlKey || event.metaKey;
+    if (command && !event.shiftKey && !event.altKey && !event.defaultPrevented && !event.isComposing &&
+        !this.cancelDrag && this.menu.hidden && this.viewport.contains(target) &&
+        !target.closest("[contenteditable], .nd-navigation")) {
+      if (key === "c" && !event.repeat && this.copySelectedNodes()) event.preventDefault();
+      if (key === "v" && this.clipboard) {
+        event.preventDefault();
+        if (!event.repeat) this.pasteNodes();
+      }
+    }
+    if (command && (key === "z" || key === "y")) {
       event.preventDefault();
       this.cancelDrag?.();
-      if (event.shiftKey || event.key.toLowerCase() === "y") this.redo(); else this.undo();
+      if (event.shiftKey || key === "y") this.redo(); else this.undo();
     }
-    if (event.key.toLowerCase() === "q" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+    if (key === "q" && !command && !event.altKey && !event.shiftKey &&
         !event.defaultPrevented && !event.isComposing && !this.cancelDrag && this.menu.hidden && this.selected.size > 1) {
       event.preventDefault();
       this.alignSelectedNodes();

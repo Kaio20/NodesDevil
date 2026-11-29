@@ -9,6 +9,8 @@ import { FrameRenderer } from "./renderer";
 import { createMetrics } from "./frame-metrics";
 import { createVideoPoolManager } from "./video-pool-manager";
 import { readPixel, withRenderer } from "./webgl-test-helpers";
+import { WebGLRenderer } from "./webgl-renderer";
+import type { PixelSample } from "./pixel-field";
 import { NodeMotions, NodeTime, NodeTransport } from "./node-transport";
 import { CpsController } from "./cps-controller";
 import { nodeVideoPattern } from "./node-video";
@@ -335,7 +337,7 @@ describe("NodesDevil graph", () => {
     const connected = withConvertedEdge(graph, { from: ramp.id, to: math.id, input: "a" });
     expect(connected).toBeDefined();
     expect(keepCompatibleEdges(connected!)).toEqual(connected);
-    expect(withConvertedEdge(connected!, { from: get.id, to: tempo.id, input: "value" })).toBeUndefined();
+    expect(withEdge(connected!, { from: get.id, to: tempo.id, input: "value" })?.nodes).toEqual(connected!.nodes);
     withRenderer((renderer, canvas) => {
       const pool = createVideoPoolManager({ resolveMediaUrl: name => name });
       const frames = new FrameRenderer(renderer, pool, createMetrics());
@@ -348,18 +350,21 @@ describe("NodesDevil graph", () => {
     });
   });
 
-  it("uses per-pixel Factor values for the ramp's Image and Alpha outputs", () => {
+  it("uses the per-pixel Factor over an attached Image for Color Ramp Mask", () => {
     initRegistry();
     const factor = makeNode("colorRamp", 0, 0);
+    const source = makeNode("color", 0, 0, { color: { hex: "#000000", alpha: 1 } });
     const ramp = makeNode("colorRamp", 0, 0, {
       "stop-start": { hex: "#ff0000", alpha: 0.25 }, "stop-end": { hex: "#0000ff", alpha: 1 },
     });
     const output = makeNode("output", 0, 0);
     const graph: Graph = {
-      nodes: [factor, ramp, output], variables: [], edges: [{ from: ramp.id, to: output.id, input: "image" }],
+      nodes: [factor, source, ramp, output], variables: [], edges: [
+        { from: source.id, to: ramp.id, input: "image" }, { from: ramp.id, to: output.id, input: "image" },
+      ],
     };
     const colored = withConvertedEdge(graph, { from: factor.id, to: ramp.id, input: "factor" })!;
-    const grayscale = withConvertedEdge(colored, { from: ramp.id, output: "alpha", to: output.id, input: "image" })!;
+    const grayscale = withConvertedEdge(colored, { from: ramp.id, output: "mask", to: output.id, input: "image" })!;
     withRenderer((renderer, canvas) => {
       const frames = new FrameRenderer(renderer, createVideoPoolManager({ resolveMediaUrl: name => name }), createMetrics());
       const render = (graph: Graph) => {
@@ -405,6 +410,46 @@ describe("NodesDevil graph", () => {
       expect(Math.abs(readPixel(canvas, 10, 50)[3] - 13)).toBeLessThanOrEqual(2);
       expect(Math.abs(readPixel(canvas, 90, 50)[3] - 115)).toBeLessThanOrEqual(2);
     });
+  });
+
+  it("samples the top-left pixel once for two uniform inputs without changing the Float range", async () => {
+    initRegistry();
+    const card = makeNode("testCard", 0, 0);
+    const field = makeNode("convert", 0, 0, { mode: "imageToFloat" });
+    const math = makeNode("expression", 0, 0, { mode: "subtract", b: 2 });
+    const position = makeNode("position", 0, 0);
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = { nodes: [card, field, math, position, output], variables: [], edges: [
+      { from: card.id, to: field.id, input: "image" },
+      { from: field.id, to: math.id, input: "a" },
+      { from: card.id, to: position.id, input: "image" },
+      { from: position.id, to: output.id, input: "image" },
+    ] };
+    const x = withEdge(graph, { from: math.id, to: position.id, input: "x" })!;
+    expect(x).toBeDefined();
+    const connected = withEdge(x, { from: math.id, to: position.id, input: "y" })!;
+    expect(connected.nodes).toEqual(graph.nodes);
+    const { screens, namedScreens } = compileLiveGraph(connected);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 100;
+    const renderer = new WebGLRenderer(canvas);
+    renderer.resize(canvas.width, canvas.height);
+    try {
+      const sample = renderer.samplePixelField.bind(renderer);
+      const requests: PixelSample[] = [];
+      renderer.samplePixelField = (expression, target) => { requests.push(target); sample(expression, target); };
+      const frames = new FrameRenderer(renderer, createVideoPoolManager({ resolveMediaUrl: name => name }), createMetrics());
+      frames.maxDrawTimeMs = Infinity;
+      frames.render(screens, namedScreens, 0.5, 1, 0.5);
+      expect(requests).toHaveLength(1);
+      await expect.poll(() => {
+        renderer.pollPixelSamples();
+        return requests[0].value;
+      }).toBeCloseTo(238 / 255 - 2, 4);
+      const value = screens.at(-1)!.queryArc(0.5, 0.5)[0].value;
+      expect(value.x).toBeCloseTo(238 / 255 - 2, 4);
+      expect(value.y).toBe(value.x);
+    } finally { renderer.dispose(); }
   });
 
   it("converts a String to an image and parses a wired number from a String", () => {
@@ -517,7 +562,9 @@ describe("NodesDevil graph", () => {
     expect(inputType(outputFirst, provisional, input)).toBeUndefined();
     expect(outputType(outputFirst, provisional)).toBe("number");
     expect(compileLiveGraph(outputFirst).tempo).toBe(48);
-    expect(withConvertedEdge(outputFirst, { from: image.id, to: pending.id, input })).toBeUndefined();
+    const imageWired = withConvertedEdge(outputFirst, { from: image.id, to: pending.id, input })!;
+    expect(imageWired.nodes.find(node => node.id === pending.id)?.data.mode).toBe("imageToFloat");
+    expect(imageWired.edges).toContain(outgoing);
     const wired = withConvertedEdge(outputFirst, { from: source.id, to: pending.id, input })!;
     const updated = wired.nodes.find(node => node.id === pending.id)!;
     expect(inputType(wired, updated, "text")).toBe("text");
@@ -535,13 +582,15 @@ describe("NodesDevil graph", () => {
   it("routes a named output through junctions and uses the input fallback when the source is loose", () => {
     initRegistry();
     const graph = starterGraph();
-    const ramp = makeNode("colorRamp", 0, 0, { "stop-start": { hex: "#ffffff", alpha: 0.5 }, factor: 0 });
+    const ramp = makeNode("colorRamp", 0, 0, { "stop-start": { hex: "#ffffff", alpha: 0.5 } });
+    const factor = makeNode("constant", 0, 0, { mode: "number", value: 0 });
     const first = makeNode("junction", 0, 0, { type: "number" });
     const second = makeNode("junction", 0, 0, { type: "number" });
     const tempo = makeNode("tempo", 0, 0, { value: 45 });
-    graph.nodes.push(ramp, first, second, tempo);
-    const source = { from: ramp.id, output: "alpha", to: first.id, input: cableInput };
-    graph.edges.push(source, { from: first.id, to: second.id, input: cableInput }, { from: second.id, to: tempo.id, input: "value" });
+    graph.nodes.push(ramp, factor, first, second, tempo);
+    const source = { from: ramp.id, output: "mask", to: first.id, input: cableInput };
+    graph.edges.push({ from: factor.id, to: ramp.id, input: "factor" }, source,
+      { from: first.id, to: second.id, input: cableInput }, { from: second.id, to: tempo.id, input: "value" });
     expect(keepCompatibleEdges(graph).edges).toEqual(graph.edges);
     expect(withEdge(graph, { from: second.id, to: first.id, input: cableInput })).toBeUndefined();
     const signal = compileLiveGraph(graph).tempo;
@@ -729,7 +778,7 @@ describe("NodesDevil graph", () => {
     }
   });
 
-  it("renders RGB stops as an image and samples their alpha at Factor", () => {
+  it("renders RGB stops as an image and turns a Float Factor into a uniform Mask", () => {
     initRegistry();
     const gradient: Gradient = { ...defaultGradient, stops: [
       { position: 0, color: "#ff0000", alpha: 0.25 },
@@ -747,7 +796,7 @@ describe("NodesDevil graph", () => {
         { from: color.id, to: ramp.id, input: "stop-end" },
         { from: factor.id, to: ramp.id, input: "factor" },
         { from: ramp.id, to: alpha.id, input: "image" },
-        { from: ramp.id, output: "alpha", to: alpha.id, input: "value" },
+        { from: ramp.id, output: "mask", to: alpha.id, input: "value" },
         { from: alpha.id, to: output.id, input: "image" },
       ],
     };
@@ -755,14 +804,12 @@ describe("NodesDevil graph", () => {
     expect(inputsFor(graph, ramp).map(({ id, type }) => [id, type])).toEqual([
       ["stop-start", "color"], ["stop-end", "color"], ["factor", "number"], ["image", "visual"],
     ]);
-    expect(outputsFor(graph, ramp).map(({ label, type }) => [label, type])).toEqual([["Image", "visual"], ["Alpha", "number"], ["Mask", "number"]]);
+    expect(outputsFor(graph, ramp).map(({ label, type }) => [label, type])).toEqual([["Image", "visual"], ["Mask", "number"]]);
     expect(valueTypes).not.toContain("gradient");
     expect(withEdge(graph, { from: ramp.id, output: "alpha", to: output.id, input: "image" })).toBeUndefined();
     expect(withEdge(graph, { from: factor.id, to: ramp.id, input: "stop-end" })).toBeUndefined();
     const compiled = compileLiveGraph(graph);
-    expect(compiled.screens[0].queryArc(0.5, 0.5)[0].value).toMatchObject({ _type: "gradient", gradient, alpha: 0.5 });
-    expect(compiled.screens[0].queryArc(0.1, 0.1)[0].value.alpha).toBe(0.25);
-    expect(compiled.screens[0].queryArc(0.9, 0.9)[0].value.alpha).toBe(0.75);
+    expect(compiled.screens.at(-1)!.queryArc(0.5, 0.5)[0].value).toMatchObject({ _type: "gradient", gradient });
     withRenderer((renderer, canvas) => {
       const pool = createVideoPoolManager({ resolveMediaUrl: name => name });
       const frames = new FrameRenderer(renderer, pool, createMetrics());
@@ -772,13 +819,46 @@ describe("NodesDevil graph", () => {
       expect(left[0]).toBeGreaterThan(left[2]);
       expect(right[2]).toBeGreaterThan(right[0]);
       expect(left[3]).toBeLessThan(right[3]);
+
+      const withImage = withEdge(graph, { from: color.id, to: ramp.id, input: "image" })!;
+      const maskGraph = withConvertedEdge(withImage, { from: ramp.id, output: "mask", to: output.id, input: "image" })!;
+      const mask = compileLiveGraph(maskGraph);
+      for (const [cycle, opacity] of [[0.1, 0.25], [0.5, 0.5], [0.9, 0.75]]) {
+        frames.render(mask.screens, mask.namedScreens, cycle, 1, cycle);
+        for (const [x, y] of [[0, 0], [99, 0], [0, 99], [99, 99]]) {
+          const [r, g, b, a] = readPixel(canvas, x, y);
+          expect([g, b, a]).toEqual([r, r, 255]);
+          expect(Math.abs(r - opacity * 255)).toBeLessThanOrEqual(1);
+        }
+      }
     });
 
     color.data = { pattern: "red blue" };
-    const animated = compileLiveGraph(graph).screens[0];
+    const animated = compileLiveGraph(graph).screens.at(-1)!;
     expect(animated.queryArc(0.1, 0.1)[0].value.gradient.stops[1].color).toBe("#ff0000");
     expect(animated.queryArc(0.9, 0.9)[0].value.gradient.stops[1].color).toBe("#0000ff");
-    expect(animated.queryArc(0.5, 0.5)[0].value.alpha).toBe(0.625);
+  });
+
+  it("restores saved Color Ramp Alpha cables as Mask in both draft and live graphs", () => {
+    const key = "nodesdevil-session-v1";
+    const previous = localStorage.getItem(key);
+    const graph = starterGraph();
+    const ramp = makeNode("colorRamp", 0, 0, { factor: 0.75 });
+    const opacity = makeNode("alpha", 0, 0);
+    const cable = { from: ramp.id, output: "alpha", to: opacity.id, input: "value" };
+    graph.nodes.push(ramp, opacity);
+    graph.edges.push(cable);
+    try {
+      saveNodes({ draft: graph, live: graph, view: { x: 0, y: 0, zoom: 1, previews: [] }, media: [] });
+      const restored = loadNodes()!;
+      for (const patch of [restored.draft, restored.live!]) {
+        expect(patch.nodes).toEqual(graph.nodes);
+        expect(patch.edges).toEqual([graph.edges[0], { ...cable, output: "mask" }]);
+      }
+    } finally {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
   });
 
   it("maps the brightness of an image to the ramp and multiplies both alpha channels", () => {

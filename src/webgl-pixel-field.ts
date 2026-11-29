@@ -24,11 +24,12 @@ const math: Record<PixelOperator, (a: string, b: string) => string> = {
 const clamp = (value: string) => `clamp(${value}, 0.0, 1.0)`;
 
 /** Compile the graph shape. Animated values and image names are bindings, so the GPU program can be reused. */
-export function compilePixelRaster(raster: PixelRaster) {
+export function compilePixelRaster(raster: PixelRaster, sample = false) {
   const textures: FieldTexture[] = [];
   const values: number[] = [];
   const instructions: string[] = [];
   const bindings = new Map<PixelExpression, string>();
+  const uv = sample ? "u_sampleUV" : "fieldUV";
   const texture = (source: FieldTexture) => {
     let index = textures.indexOf(source);
     if (index < 0) { index = textures.length; textures.push(source); }
@@ -54,10 +55,11 @@ export function compilePixelRaster(raster: PixelRaster) {
         break;
       }
       case "image": {
-        const sample = `texture(${texture(value.layer)}, fieldUV)`;
-        expression = value.channel === "alpha" ? `${sample}.a` : `dot(${sample}.rgb, vec3(0.2126, 0.7152, 0.0722))`;
+        const texel = `texture(${texture(value.layer)}, ${uv})`;
+        expression = value.channel === "alpha" ? `${texel}.a` : `dot(${texel}.rgb, vec3(0.2126, 0.7152, 0.0722))`;
         break;
       }
+      case "gradientAlpha": expression = `texture(${texture(value.gradient)}, vec2(${uv}.x, 0.5)).a`; break;
       case "rampAlpha": expression = `${ramp(value.gradient, emit(value.value))}.a`; break;
     }
     const result = `v${instructions.length}`;
@@ -67,15 +69,21 @@ export function compilePixelRaster(raster: PixelRaster) {
   };
   const value = emit(raster.value);
   const color = raster.gradient ? ramp(raster.gradient, value) : `vec4(vec3(${clamp(value)}), 1.0)`;
+  // Pack the float bits into RGBA8 so every WebGL2 backend can read the full signed range.
+  const write = sample ? `uint bits = floatBitsToUint(${value});
+  fragColor = vec4(uvec4(bits, bits >> 8u, bits >> 16u, bits >> 24u) & uvec4(255u)) / 255.0;`
+    : `fragColor = ${color};`;
   const source = `#version 300 es
 precision highp float;
+precision highp int;
 in vec2 fieldUV;
 out vec4 fragColor;
+${sample ? "uniform vec2 u_sampleUV;" : ""}
 ${textures.map((_, index) => `uniform sampler2D u_texture${index};`).join("\n")}
 ${values.length ? `uniform float u_values[${values.length}];` : ""}
 void main() {
   ${instructions.join("\n  ")}
-  fragColor = ${color};
+  ${write}
 }`;
   return { source, textures, values };
 }

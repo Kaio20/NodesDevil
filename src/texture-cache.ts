@@ -69,7 +69,7 @@ export class TextureCache {
     if (source.kind === 'gradient') {
       return this.getGradient(source.gradient);
     }
-    if (source.kind === 'text' || source.kind === 'qr') {
+    if (source.kind === 'text' || source.kind === 'qr' || source.kind === 'canvas') {
       const { canvas } = source;
       let tex = this.canvasTextures.get(canvas);
       if (!tex) {
@@ -139,7 +139,7 @@ export class TextureCache {
   release(el: SourceElement | HTMLCanvasElement): void {
     if (el instanceof HTMLCanvasElement) {
       const canvasTex = this.canvasTextures.get(el);
-      if (canvasTex) this.gl.deleteTexture(canvasTex);
+      if (canvasTex && !this.gl.isContextLost()) this.gl.deleteTexture(canvasTex);
       this.canvasTextures.delete(el);
       this.uploadedCanvases.delete(el);
       return;

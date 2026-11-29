@@ -18,6 +18,25 @@ function runExport(code: string) {
 }
 
 describe("PicoDevil node export", () => {
+  it("keeps the top-left sample when exporting a Mask wired to a Float input", () => {
+    const graph = starterGraph();
+    const [image, output] = graph.nodes;
+    const factor = makeNode("constant", 0, 0, { mode: "number", value: 0.25 });
+    const ramp = makeNode("colorRamp", 0, 0, {
+      "stop-start": { hex: "#000000", alpha: 0 }, "stop-end": { hex: "#ffffff", alpha: 1 },
+    });
+    const position = makeNode("position", 0, 0);
+    graph.nodes.push(factor, ramp, position);
+    graph.edges = [
+      { from: factor.id, to: ramp.id, input: "factor" },
+      { from: ramp.id, output: "mask", to: position.id, input: "x" },
+      { from: image.id, to: position.id, input: "image" },
+      { from: position.id, to: output.id, input: "image" },
+    ];
+    const exported = runExport(exportNodeCode(graph, []));
+    expect(exported.at(-1)!.queryArc(0, 0)[0].value.x).toBe(0.25);
+  });
+
   it("exports the Texture test card as native code for the default and explicit selection", () => {
     const graph = starterGraph();
     const [texture, output] = graph.nodes;

@@ -7,7 +7,7 @@ import { recoverFromDrawError } from './taint-recovery';
 import { getStreamVideoEl } from './stream-manager';
 import { queryNeeded, type FrameEvent, type NeededSource } from './source-query';
 import { matchSources, type FreePool } from './source-matcher';
-import { AUTO_MOD_PREFIX, type Renderer, type TileParams, type TileSource, type Screen } from './renderer-interface';
+import { AUTO_MOD_PREFIX, AUTO_PIXEL_SAMPLE_PREFIX, type Renderer, type TileParams, type TileSource, type Screen } from './renderer-interface';
 import { consumerFootprint, requiredModRes, type ModPlan } from './modulate-sizing';
 import { splitEffects } from './effect-fields';
 import { smearModeCode, normModSpace } from './effects-controls';
@@ -106,6 +106,7 @@ export class FrameRenderer {
 
     // Phase 1: pattern query
     performance.mark('pd-phase-start');
+    this.renderer.pollPixelSamples?.();
     const { needed, eventMap, allEvents } = queryNeeded(screens, t, cps, this.pool.videoDurations, this.pool.resolveMediaUrl);
     this.lastEventCount = allEvents.length;
     if ((globalThis as any).pdLogScreens) this.dumpFrameScreens(allEvents, t);
@@ -158,6 +159,17 @@ export class FrameRenderer {
 
       const fboName = namedByIndex.get(si);
       if (fboName !== undefined) {
+        if (fboName.startsWith(AUTO_PIXEL_SAMPLE_PREFIX)) {
+          const event = group[0]?.ev;
+          if (event?._type === 'pixelSample') {
+            try {
+              this.renderer.samplePixelField?.(event.expression, event.sample);
+            } catch (e) {
+              warn(`Pixel sample error: ${e instanceof Error ? e.message : e}`);
+            }
+          }
+          continue;
+        }
         // Zero-footprint skip (auto modulators only): no visible consumer reads
         // this FBO, so don't render its pass at all. Safe because auto
         // modulators are stateless and their only read path is the (dropped)
@@ -746,6 +758,8 @@ export class FrameRenderer {
       source = { kind: 'stream', el };
     } else if (ev._type === 'pattern') {
       source = { kind: 'pattern', name: String(ev.src) };
+    } else if (ev._type === 'previewStill') {
+      source = { kind: 'canvas', canvas: ev.canvas };
     } else if (ev._type === 'text') {
       source = { kind: 'text', canvas: this.getTextCanvas(ev) };
     } else if (ev._type === 'qr') {

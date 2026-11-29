@@ -4,7 +4,7 @@ import { ladderStep } from './modulate-sizing';
 import { TextureCache } from './texture-cache';
 import { warn } from './warnings';
 import { gradientResolution } from './gradient';
-import type { PixelRaster } from './pixel-field';
+import type { PixelExpression, PixelRaster, PixelSample } from './pixel-field';
 import { compilePixelRaster, fieldVertexSource } from './webgl-pixel-field';
 import {
   compileInto, OP_FLOATS, MAX_OPS,
@@ -795,7 +795,7 @@ type MediaTileSource = Exclude<TileSource, { kind: 'pattern' }>;
 function srcSize(source: MediaTileSource): [number, number] {
   if (source.kind === 'color') return [1, 1];
   if (source.kind === 'gradient') return [gradientResolution, 1];
-  if (source.kind === 'text' || source.kind === 'qr') return [source.canvas.width, source.canvas.height];
+  if (source.kind === 'text' || source.kind === 'qr' || source.kind === 'canvas') return [source.canvas.width, source.canvas.height];
   if (source.kind === 'image') return [source.el.naturalWidth, source.el.naturalHeight];
   return [source.el.videoWidth, source.el.videoHeight];
 }
@@ -921,7 +921,13 @@ export class WebGLRenderer implements Renderer {
     program: WebGLProgram;
     samplers: (WebGLUniformLocation | null)[];
     values: WebGLUniformLocation | null;
+    sampleUV: WebGLUniformLocation | null;
   }>();
+  private pixelSampleTarget?: FBOEntry;
+  private readonly pendingPixelSamples = new Map<PixelSample, { buffer: WebGLBuffer; fence: WebGLSync }[]>();
+  private readonly pixelSampleBuffers: WebGLBuffer[] = [];
+  private readonly pixelSampleBytes = new Uint8Array(4);
+  private readonly pixelSampleFloat = new DataView(this.pixelSampleBytes.buffer);
   /** Recycled auto-modulator FBO entries. Re-eval renumbers auto FBOs (name
    *  churn); popping a same-size entry here makes that a Map move instead of a
    *  multi-MB texImage2D realloc — no eval-time hitch. */
@@ -1102,6 +1108,9 @@ export class WebGLRenderer implements Renderer {
     this.frameHistory.length = 0;
     this.frameHistoryDepth = 1;
     this.fieldPrograms.clear();
+    this.pixelSampleTarget = undefined;
+    this.pendingPixelSamples.clear();
+    this.pixelSampleBuffers.length = 0;
     this.fboFreePool.length = 0;
     this.currentFBO = null;
     this.currentViewW = this.w;
@@ -1219,16 +1228,21 @@ export class WebGLRenderer implements Renderer {
   }
 
   drawPixelRaster(raster: PixelRaster): void {
-    const { gl } = this;
-    const { source, textures, values } = compilePixelRaster(raster);
-    if (textures.length > this.maxTexUnits) throw new Error('Too many image inputs in a single pixel field.');
     this.flushPending();
+    this.drawField(raster);
+  }
+
+  private drawField(raster: PixelRaster, sample = false): boolean {
+    const { gl } = this;
+    const { source, textures, values } = compilePixelRaster(raster, sample);
+    if (textures.length > this.maxTexUnits) throw new Error('Too many image inputs in a single pixel field.');
     let field = this.fieldPrograms.get(source);
     if (!field) {
       const program = createProgram(gl, fieldVertexSource, source);
       field = {
         program, values: gl.getUniformLocation(program, 'u_values[0]'),
         samplers: textures.map((_, index) => gl.getUniformLocation(program, `u_texture${index}`)),
+        sampleUV: gl.getUniformLocation(program, 'u_sampleUV'),
       };
       if (this.fieldPrograms.size >= 24) {
         const oldest = this.fieldPrograms.keys().next().value!;
@@ -1250,6 +1264,7 @@ export class WebGLRenderer implements Renderer {
       gl.uniform1i(field.samplers[index], index);
     });
     if (field.values) gl.uniform1fv(field.values, values);
+    if (field.sampleUV) gl.uniform2f(field.sampleUV, 0.5 / this.w, 1 - 0.5 / this.h);
     gl.bindVertexArray(null);
     if (ready) gl.drawArrays(gl.TRIANGLES, 0, 3);
     textures.forEach((_, index) => {
@@ -1258,6 +1273,68 @@ export class WebGLRenderer implements Renderer {
     });
     gl.activeTexture(gl.TEXTURE0);
     gl.useProgram(this.program);
+    return ready;
+  }
+
+  samplePixelField(expression: PixelExpression, sample: PixelSample): void {
+    const pending = this.pendingPixelSamples.get(sample);
+    // Pipeline the current and previous frames without letting a slow GPU build a queue.
+    if (pending && pending.length >= 2) return;
+    const { gl } = this;
+    this.flushPending();
+    const target = this.pixelSampleTarget ??= this.createFBOEntry(1, 1);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.viewport(0, 0, 1, 1);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DITHER);
+    try {
+      if (!this.drawField({ value: expression }, true)) return;
+      let buffer = this.pixelSampleBuffers.pop();
+      if (buffer) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+      else {
+        buffer = gl.createBuffer()!;
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, this.pixelSampleBytes.byteLength, gl.STREAM_READ);
+      }
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (fence) {
+        const reads = pending ?? [];
+        reads.push({ buffer, fence });
+        if (!pending) this.pendingPixelSamples.set(sample, reads);
+      } else gl.deleteBuffer(buffer);
+    } finally {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.currentFBO);
+      gl.viewport(0, 0, this.currentViewW, this.currentViewH);
+      gl.enable(gl.DITHER);
+      gl.enable(gl.BLEND);
+    }
+  }
+
+  pollPixelSamples(): void {
+    if (!this.pendingPixelSamples.size) return;
+    const { gl } = this;
+    gl.flush();
+    for (const [sample, reads] of this.pendingPixelSamples) {
+      let completed = 0;
+      for (const { buffer, fence } of reads) {
+        const status = gl.clientWaitSync(fence, 0, 0);
+        if (status === gl.TIMEOUT_EXPIRED) break;
+        if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.pixelSampleBytes);
+          const value = this.pixelSampleFloat.getFloat32(0, true);
+          sample.value = Number.isFinite(value) ? value : 0;
+        }
+        gl.deleteSync(fence);
+        this.pixelSampleBuffers.push(buffer);
+        completed++;
+      }
+      if (completed === reads.length) this.pendingPixelSamples.delete(sample);
+      else if (completed) reads.splice(0, completed);
+    }
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
   }
 
   drawTile(p: TileParams): void {
@@ -1911,6 +1988,14 @@ export class WebGLRenderer implements Renderer {
       for (const entry of this.fboFreePool) this.deleteFBOEntry(entry);
       for (const entry of this.frameHistory) this.deleteFBOEntry(entry);
       for (const field of this.fieldPrograms.values()) gl.deleteProgram(field.program);
+      if (this.pixelSampleTarget) this.deleteFBOEntry(this.pixelSampleTarget);
+      for (const reads of this.pendingPixelSamples.values()) {
+        for (const { buffer, fence } of reads) {
+          gl.deleteSync(fence);
+          gl.deleteBuffer(buffer);
+        }
+      }
+      for (const buffer of this.pixelSampleBuffers) gl.deleteBuffer(buffer);
       gl.deleteProgram(this.program);
       gl.deleteVertexArray(this.vao);
       gl.deleteBuffer(this.instanceVBO);
@@ -1919,6 +2004,9 @@ export class WebGLRenderer implements Renderer {
     this.fbos.clear();
     this.frameHistory.length = 0;
     this.fieldPrograms.clear();
+    this.pixelSampleTarget = undefined;
+    this.pendingPixelSamples.clear();
+    this.pixelSampleBuffers.length = 0;
     this.fboFreePool.length = 0;
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   }

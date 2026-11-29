@@ -177,6 +177,7 @@ export class NodeProjection {
       const handle = this.addHandle("corner", name,
         event => this.dragCorner(event, index),
         (dx, dy) => this.moveCorner(index, this.quad[index].x + dx, this.quad[index].y + dy));
+      handle.title = "Drag to scale proportionally. Alt-drag to move only this corner.";
       this.corners.push(handle);
     }
     const controls = document.createElement("div");
@@ -356,7 +357,7 @@ export class NodeProjection {
     let start = event;
     let previous = event;
     this.dragQuad(event, move => {
-      if (move.shiftKey !== previous.shiftKey) {
+      if (move.altKey !== previous.altKey) {
         reference = this.quad;
         start = previous;
       }
@@ -364,7 +365,7 @@ export class NodeProjection {
       const dx = move.clientX - start.clientX;
       const dy = move.clientY - start.clientY;
       const corner = reference[index];
-      if (!move.shiftKey) {
+      if (move.altKey) {
         this.moveCorner(index, corner.x + dx / width, corner.y + dy / height);
         return;
       }

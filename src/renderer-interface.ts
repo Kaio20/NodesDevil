@@ -1,5 +1,5 @@
 import type { Gradient } from './gradient';
-import type { PixelRaster } from './pixel-field';
+import type { PixelExpression, PixelRaster, PixelSample } from './pixel-field';
 
 export const fitModes = ["cover", "contain", "fill", "none", "tile", "tilecenter"] as const;
 export type FitMode = typeof fitModes[number];
@@ -21,6 +21,7 @@ export const AUTO_MOD_PREFIX = '__auto_mod_';
 
 /** Auto-FBO for a `.render()` bake of the effect-chain-so-far. */
 export const AUTO_RENDER_PREFIX = '__auto_render_';
+export const AUTO_PIXEL_SAMPLE_PREFIX = '__auto_pixel_sample_';
 
 /** Minimal interface for a registered screen pattern. */
 export type Screen = { queryArc(begin: number, end: number): any[] };
@@ -35,6 +36,7 @@ export type TileSource =
   | { kind: 'color'; r: number; g: number; b: number }
   | { kind: 'gradient'; gradient: Gradient }
   | { kind: 'pattern'; name: string }
+  | { kind: 'canvas'; canvas: HTMLCanvasElement }
   | { kind: 'text'; canvas: HTMLCanvasElement }
   | { kind: 'qr'; canvas: HTMLCanvasElement };
 
@@ -133,6 +135,9 @@ export interface Renderer {
   drawTile(params: TileParams): void;
   /** Draw a pixel field across the current hidden render target. */
   drawPixelRaster?(raster: PixelRaster): void;
+  /** Schedule a readback of the top-left pixel and collect completed samples before pattern queries. */
+  samplePixelField?(expression: PixelExpression, sample: PixelSample): void;
+  pollPixelSamples?(): void;
   /** Finalise and present the frame. No-op for Canvas 2D; flushes draw list for WebGL. */
   endFrame(): void;
   /**

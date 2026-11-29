@@ -670,12 +670,7 @@ try {
     await stage.evaluate(canvas => (canvas as HTMLCanvasElement).style.clipPath));
   await resetProjection.click();
   assert.equal(await projectionGrid.getAttribute("aria-pressed"), "true");
-  await page.keyboard.down("Shift");
-  try {
-    await drag(page, corner, { x: frame.x + frame.width / 4, y: frame.y + frame.height / 4 });
-  } finally {
-    await page.keyboard.up("Shift");
-  }
+  await drag(page, corner, { x: frame.x + frame.width / 4, y: frame.y + frame.height / 4 });
   const scaled = await cornerPositions();
   for (const [index, expected] of [[25, 25], [100, 25], [100, 100], [25, 100]].entries()) {
     assert(Math.abs(scaled[index][0] - expected[0]) < 0.5);
@@ -686,6 +681,17 @@ try {
     return [width / innerWidth, height / innerHeight];
   });
   assert(scaledOutput.every(scale => Math.abs(scale - 0.75) < 0.005));
+  await resetProjection.click();
+  await page.keyboard.down("Alt");
+  try {
+    await drag(page, corner, { x: frame.x + frame.width / 4, y: frame.y + frame.height / 8 });
+  } finally {
+    await page.keyboard.up("Alt");
+  }
+  const warped = await cornerPositions();
+  assert(Math.abs(warped[0][0] - 25) < 0.5);
+  assert(Math.abs(warped[0][1] - 12.5) < 0.5);
+  assert.deepEqual(warped.slice(1), [[100, 0], [100, 100], [0, 100]]);
   await resetProjection.click();
   await corner.press("Shift+ArrowRight");
   await corner.press("Shift+ArrowDown");
@@ -959,9 +965,9 @@ try {
   const creatorPosition = await creator.evaluate(node => [(node as HTMLElement).style.left, (node as HTMLElement).style.top]);
   assert.equal(await creator.locator(".nd-node-title").textContent(), "Create Variable");
   assert.equal(await nodeResults.isVisible(), false);
-  assert.equal(await creator.getByRole("button", { name: "Create Variable Get Value output (number)", exact: true }).count(), 1);
+  assert.equal(await creator.getByRole("button", { name: "Create Variable Get Value output (text)", exact: true }).count(), 1);
   assert(await variableName.evaluate(input => document.activeElement === input));
-  assert.equal(await variableType.getAttribute("data-value"), "number");
+  assert.equal(await variableType.getAttribute("data-value"), "text");
   await variableName.fill("Enabled");
   await choose(creator, variableType, "Boolean");
   assert.equal(await variables.isVisible(), false);
@@ -1349,6 +1355,8 @@ try {
   const insertedWidth = await hue.evaluate(card => (card as HTMLElement).offsetWidth);
   assert(insertedNode.x >= cableSourceNode.x + sourceWidth + 23);
   assert(target.x >= insertedNode.x + insertedWidth + 23);
+  const insertedInput = await center(hue.locator('.nd-port[data-input="image"]'));
+  assert(Math.abs(insertedInput.y - emptyDrop.y) < 1);
   await undo.click();
   assert.deepEqual(await savedDraft(), beforeInsertion);
   await page.getByRole("button", { name: "Redo", exact: true }).click();
@@ -1361,7 +1369,9 @@ try {
   const branchDraft = await savedDraft();
   const conversion = branchDraft.nodes.at(-1)!;
   assert.equal(conversion.data.mode, "imageToFloat");
-  assert.deepEqual(branchDraft.nodes.slice(0, -1), beforeInsertion.nodes);
+  assert.deepEqual(branchDraft.nodes.slice(0, -1).filter(node => node.id !== "target"),
+    beforeInsertion.nodes.filter(node => node.id !== "target"));
+  assert(branchDraft.nodes.find(node => node.id === "target")!.x >= beforeInsertion.nodes[2].x);
   assert.deepEqual(branchDraft.edges, [...beforeInsertion.edges, { from: "source", to: conversion.id, input: "image" }]);
 
   await page.evaluate(() => {

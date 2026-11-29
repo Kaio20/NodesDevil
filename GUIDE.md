@@ -77,7 +77,7 @@ Connect a **Waveform** or **Number Pattern** to **Scrub** to scan through the cu
 
 Select **Projection** to show a floating preview of the selected node. It shows the current draft even with the inline preview collapsed. Clearing the selection keeps previewing the last selected node. **Open Output** opens the live composition in its own window.
 
-Drag a corner to move it individually. Hold **Shift** while dragging a corner to scale the entire projection proportionally around the opposite corner. Drag anywhere along an edge to move its two corners together. Use the arrow keys on a focused corner or edge for small adjustments, hold **Shift** with the arrow keys for larger steps, or press **Escape** to cancel a drag.
+Drag a corner to scale the projection proportionally around the opposite corner. Hold **Alt** while dragging to move only that corner. Drag anywhere along an edge to move its two corners together. Use the arrow keys on a focused corner or edge for small adjustments, hold **Shift** with the arrow keys for larger steps, or press **Escape** to cancel a drag.
 
 | Control | Effect |
 | --- | --- |

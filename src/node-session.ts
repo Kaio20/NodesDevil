@@ -1,4 +1,4 @@
-import { cableType, fontAxisFor, fontVariationFor, graphTempoRate, graphTimeUpdates, isCablePoint, isFontVariation, isRampStops, keepCompatibleEdges, makeNode, migrateTempo, MIN_GRAPH_ZOOM, nodeKinds, outputType, rampInterpolation, valueTypes, type Graph, type GraphNode, type Literal, type NodeKind } from "./node-graph";
+import { cableType, fontAxisFor, fontVariationFor, graphTempoRate, graphTimeUpdates, isCablePoint, isFontVariation, isRampStops, keepCompatibleEdges, makeNode, migrateColorRampOutputs, migrateTempo, MIN_GRAPH_ZOOM, nodeKinds, outputType, rampInterpolation, valueTypes, type Graph, type GraphNode, type Literal, type NodeKind } from "./node-graph";
 import { defaultGradient, maxGradientStops, rgbInterpolations, type Gradient } from "./gradient";
 import { isColorValue, whiteColor } from "./color-value";
 import type { GraphView } from "./node-editor";
@@ -211,7 +211,7 @@ function restoreGraph(graph?: Graph): Graph | undefined {
     const formerVisual = source.kind === "color";
     return edge.input === "image" && (type === "visual" || (type === "color" && formerVisual)) ? { ...edge, legacyTextInput: true } : edge;
   });
-  return migrateTempo(keepCompatibleEdges(next));
+  return migrateTempo(keepCompatibleEdges(migrateColorRampOutputs(next)));
 }
 
 export function loadNodes(): NodeSession | undefined {

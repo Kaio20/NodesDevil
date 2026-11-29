@@ -5,6 +5,7 @@ export type PixelOperator = "add" | "subtract" | "multiply" | "divide" | "remain
 export type PixelExpression =
   | number
   | { kind: "image"; layer: string; channel: "luma" | "alpha" }
+  | { kind: "gradientAlpha"; gradient: Gradient }
   | { kind: "math"; operator: PixelOperator; a: PixelExpression; b: PixelExpression }
   | { kind: "clamp" | "boolean"; value: PixelExpression }
   | { kind: "rampAlpha"; value: PixelExpression; gradient: Gradient };
@@ -13,4 +14,9 @@ export type PixelExpression =
 export interface PixelRaster {
   value: PixelExpression;
   gradient?: Gradient;
+}
+
+/** Latest completed readback for one field shared by its uniform consumers. */
+export interface PixelSample {
+  value?: number;
 }

@@ -29,6 +29,8 @@ export type MediaEntry = {
   phasePercent?: number;
   /** Set while a local file upload+transcode is in progress */
   uploading?: boolean;
+  /** The desktop media helper is preparing a seek-friendly copy. */
+  preparing?: boolean;
   /** Upload phase progress 0–1 (undefined during transcode phase) */
   uploadProgress?: number;
   /**
@@ -78,6 +80,7 @@ export function initRegistry(entries: Pick<MediaEntry, "id" | "name" | "url" | "
     const originalUrl = entry.originalUrl ?? (migratedUrl !== entry.url ? entry.url : undefined);
     registry.push({ ...entry, url: migratedUrl, ...(originalUrl ? { originalUrl } : {}), ...(thumb ? { thumbnail: thumb } : {}) });
   }
+  discardRemovedThumbnails();
   onChange?.();
   // Drop orphaned thumbnail cache entries — localStorage thumbs whose id is no
   // longer in the registry (media removed in a past session). No expiry; presence
@@ -196,6 +199,7 @@ export function removeMedia(name: string) {
   if (i >= 0) {
     removeThumb(registry[i].id);
     registry.splice(i, 1);
+    discardRemovedThumbnails();
   }
   save();
 }
@@ -425,6 +429,7 @@ export function clearAll(collection?: MediaCollection) {
     removeThumb(entry.id);
     registry.splice(i, 1);
   }
+  discardRemovedThumbnails();
   save();
 }
 
@@ -685,7 +690,12 @@ function captureThumbnail(source: HTMLVideoElement | HTMLImageElement, entry: Me
 
 // Queue to avoid creating too many video elements at once
 let thumbQueue: MediaEntry[] = [];
-let thumbActive = false;
+let activeThumbnail: { entry: MediaEntry; cancel: () => void } | undefined;
+
+function discardRemovedThumbnails() {
+  thumbQueue = thumbQueue.filter(entry => registry.includes(entry));
+  if (activeThumbnail && !registry.includes(activeThumbnail.entry)) activeThumbnail.cancel();
+}
 
 function generateThumbnail(entry: MediaEntry) {
   thumbQueue.push(entry);
@@ -693,13 +703,24 @@ function generateThumbnail(entry: MediaEntry) {
 }
 
 function processThumbQueue() {
-  if (thumbActive || thumbQueue.length === 0) return;
-  thumbActive = true;
+  if (activeThumbnail || thumbQueue.length === 0) return;
   const entry = thumbQueue.shift()!;
   const resolved = resolveUrl(entry.url);
   const isCrossOrigin = resolved.startsWith("http");
+  const controller = new AbortController();
+  const options = { signal: controller.signal };
+  let releaseSource = () => {};
+  const timeout = setTimeout(done, 5000);
+  activeThumbnail = { entry, cancel: done };
 
-  function done() { thumbActive = false; processThumbQueue(); }
+  function done() {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    clearTimeout(timeout);
+    releaseSource();
+    activeThumbnail = undefined;
+    processThumbQueue();
+  }
 
   if (entry.type === "video") {
     const vid = document.createElement("video");
@@ -708,12 +729,10 @@ function processThumbQueue() {
     vid.playsInline = true; // iOS Safari won't decode/seek a frame inline without this
     vid.preload = "metadata";
 
-    const cleanup = () => {
+    releaseSource = () => {
       vid.removeAttribute("src");
       vid.load();
-      done();
     };
-    const timeout = setTimeout(cleanup, 5000);
 
     vid.addEventListener("loadeddata", () => {
       if (isFinite(vid.duration) && vid.duration > 0 && !entry.duration) {
@@ -721,34 +740,30 @@ function processThumbQueue() {
         save();
       }
       vid.currentTime = Math.min(1, vid.duration * 0.1);
-    });
+    }, options);
     vid.addEventListener("seeked", () => {
-      clearTimeout(timeout);
       captureThumbnail(vid, entry);
-      cleanup();
-    });
+      done();
+    }, options);
     vid.addEventListener("error", () => {
-      clearTimeout(timeout);
       // The browser couldn't decode a single frame — it won't play either
       // (unsupported codec like 10-bit HEVC, corrupt file, or dead URL). Flag it.
       if (!entry.unavailable) { entry.unavailable = true; save(); }
-      cleanup();
-    });
+      done();
+    }, options);
     vid.src = resolved;
   } else {
     const img = new Image();
     if (isCrossOrigin) img.crossOrigin = "anonymous";
-    const timeout = setTimeout(done, 5000);
+    releaseSource = () => img.removeAttribute("src");
     img.addEventListener("load", () => {
-      clearTimeout(timeout);
       captureThumbnail(img, entry);
       done();
-    });
+    }, options);
     img.addEventListener("error", () => {
-      clearTimeout(timeout);
       if (!entry.unavailable) { entry.unavailable = true; save(); }
       done();
-    });
+    }, options);
     img.src = resolved;
   }
 }

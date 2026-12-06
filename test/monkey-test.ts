@@ -19,6 +19,37 @@ import { resolve } from "path";
 import fc from "fast-check";
 import { topExpr, topExprMixedCase, type GeneratedExpr, REGISTRY_SEED } from "./arbitraries";
 
+const liveControlGraph = fc.tuple(
+  fc.array(fc.integer({ min: -4, max: 4 }), { minLength: 2, maxLength: 8 }),
+  fc.constantFrom("K", "Space", "ArrowRight"),
+  fc.constantFrom("~ 0", "~ 1 ~ -1", "~"),
+  fc.boolean(),
+).map(([steps, key, resets, useKeyboard]) => {
+  const graph = {
+    nodes: [
+      { id: "pattern", kind: "numberPattern", data: { pattern: steps.join(" ") } },
+      { id: "reset", kind: "numberPattern", data: { pattern: resets } },
+      { id: "memory", kind: "floatMemory", data: {} },
+      { id: "button", kind: "keyButton", data: { key } },
+      { id: "left", kind: "color", data: { color: { hex: "#ff0000", alpha: 0.5 } } },
+      { id: "right", kind: "color", data: { color: { hex: "#0000ff", alpha: 1 } } },
+      { id: "mix", kind: "mixAB", data: {} },
+      { id: "output", kind: "output", data: {} },
+    ].map(node => ({ ...node, x: 0, y: 0 })),
+    edges: [
+      { from: "pattern", to: "memory", input: "value" },
+      { from: "reset", to: "memory", input: "reset" },
+      { from: "left", to: "mix", input: "a" },
+      { from: "right", to: "mix", input: "b" },
+      { from: useKeyboard ? "button" : "memory", to: "mix", input: "mix" },
+      { from: "mix", to: "output", input: "image" },
+    ],
+    variables: [],
+  };
+  const code = JSON.stringify(graph).replaceAll('"', "'");
+  return [{ code: `nodeGraph(${code})` }];
+});
+
 /** A test sequence: one or more code snippets to eval in order on the same page. */
 const evalSequence: fc.Arbitrary<GeneratedExpr[]> = fc.oneof(
   // Single eval (most common, shrinks simplest)
@@ -32,6 +63,7 @@ const evalSequence: fc.Arbitrary<GeneratedExpr[]> = fc.oneof(
   { weight: 2, arbitrary: fc.array(topExpr, { minLength: 2, maxLength: 3 }) },
   // Mixed-case identifiers — exercises case normalisation
   { weight: 2, arbitrary: topExprMixedCase.map(e => [e]) },
+  { weight: 3, arbitrary: liveControlGraph },
 );
 
 const args = process.argv.slice(2);
@@ -98,7 +130,8 @@ async function runCase(
     caseErrors.push(text);
   };
 
-  // Fresh page state for each test sequence
+  // A hash change on the same origin keeps the previous document and media registry alive.
+  await page.goto("about:blank");
   await page.goto(url);
   await page.waitForFunction(
     () => typeof window.pdEval === "function", null, { timeout: 10000 },
@@ -139,6 +172,8 @@ async function runCase(
         return [...w];
       }).catch(() => []);
       for (const w of runtimeWarnings) {
+        // Generated patches can exceed the share-link suggestion. Encoding and reload are checked below.
+        if (w.startsWith("URL state is large (")) continue;
         caseErrors.push(`[runtime warning] ${w}`);
       }
 
@@ -178,8 +213,7 @@ async function runCase(
         caseErrors.push(`[url-encode] ${reloadError}`);
       } else {
         // Reload the page using the hash we just set
-        const currentHash = await page.evaluate(() => window.location.hash);
-        await page.goto(url + currentHash);
+        await page.reload();
         await page.waitForFunction(
           () => typeof window.pdEval === "function", null, { timeout: 10000 },
         ).catch((e: any) => {
@@ -264,6 +298,8 @@ async function main() {
     args: ['--use-gl=angle', '--use-angle=metal', '--enable-unsafe-swiftshader'],
   });
   const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
+  // The seeded local fixtures are the full media set for this suite.
+  await context.route("https://videoclip.picodevil.com/sources.json", route => route.fulfill({ json: [] }));
 
   // Point the app's "server" URL at the Vite origin for the whole run. The test
   // media lives in public/test-assets/ and is served by Vite, but seeded entries

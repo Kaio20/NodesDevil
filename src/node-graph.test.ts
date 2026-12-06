@@ -15,8 +15,113 @@ import { NodeMotions, NodeTime, NodeTransport } from "./node-transport";
 import { CpsController } from "./cps-controller";
 import { nodeVideoPattern } from "./node-video";
 import { initRegistry as initMediaRegistry } from "./media-registry";
+import { FloatMemory, HeldKeys } from "./node-live-controls";
 
 describe("NodesDevil graph", () => {
+  it("binds the Reset port independently so a held Keyboard Button resets the live sum once", () => {
+    initRegistry();
+    const node = makeNode("floatMemory", 0, 0);
+    const button = makeNode("keyButton", 0, 0, { key: "P" });
+    const graph: Graph = { nodes: [node, button], edges: [], variables: [] };
+    const wired = withEdge(graph, { from: button.id, to: node.id, input: "reset" })!;
+    const target = new EventTarget();
+    const floats = new FloatMemory();
+    const controls = { keys: new HeldKeys(target), floats };
+    const { floatInputs } = compileLiveGraph(keepCompatibleEdges(wired), undefined, undefined, controls);
+    floats.bind(floatInputs, 10, 0, 0);
+    floats.add(node.id, 5);
+    floats.advance(0.1, 100);
+    expect(floats.value(node.id)).toBe(5);
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP" }));
+    floats.advance(0.2, 200);
+    expect(floats.value(node.id)).toBe(0);
+    floats.add(node.id, 2);
+    floats.advance(0.3, 300);
+    expect(floats.value(node.id)).toBe(2);
+  });
+
+  it("mixes numbers and preserves discrete onsets when both endpoints are constants", () => {
+    initRegistry();
+    const mix = makeNode("mixAB", 0, 0, { a: 10, b: 30 });
+    const memory = makeNode("floatMemory", 0, 0);
+    const pattern = makeNode("numberPattern", 0, 0, { pattern: "0 0.5 1" });
+    const graph: Graph = {
+      nodes: [mix, memory, pattern], variables: [],
+      edges: [{ from: mix.id, to: memory.id, input: "value" }],
+    };
+    for (const [weight, expected] of [[0, 10], [0.5, 20], [1, 30]]) {
+      const nodes = [{ ...mix, data: { ...mix.data, mix: weight } }, memory, pattern];
+      expect(compileLiveGraph({ ...graph, nodes }).floatInputs.get(memory.id)?.value).toBe(expected);
+    }
+    const dynamic = withEdge(graph, { from: pattern.id, to: mix.id, input: "mix" })!;
+    const floats = new FloatMemory();
+    floats.bind(compileLiveGraph(dynamic).floatInputs, 60, 0, 0);
+    floats.advance(1, 1000);
+    expect(floats.value(memory.id)).toBe(60);
+  });
+
+  it("restores a saved Remap Range connected to Crossfade", () => {
+    initRegistry();
+    const starter = starterGraph();
+    const remap = makeNode("range", 0, 0, { signal: 0.25, min: 0, max: 2 });
+    const mix = makeNode("mixAB", 0, 0, { a: 10, b: 30 });
+    const memory = makeNode("floatMemory", 0, 0);
+    const draft: Graph = {
+      ...starter,
+      nodes: [...starter.nodes, remap, mix, memory],
+      edges: [
+        ...starter.edges,
+        { from: remap.id, to: mix.id, input: "mix" },
+        { from: mix.id, to: memory.id, input: "value" },
+      ],
+    };
+    const key = "nodesdevil-session-v1";
+    const previous = localStorage.getItem(key);
+    try {
+      saveNodes({ draft, view: { x: 0, y: 0, zoom: 1, previews: [] }, media: [] });
+      const restored = loadNodes()!.draft;
+      expect(restored.edges).toEqual(draft.edges);
+      const value = compileLiveGraph(restored).floatInputs.get(memory.id)?.value;
+      expect(typeof value === "number" ? value : value?.queryArc(0, 0)[0]?.value).toBe(20);
+    } finally {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
+  });
+
+  it("crossfades rendered layers using premultiplied weights and switches on a held key", () => {
+    initRegistry();
+    const red = makeNode("color", 0, 0, { color: { hex: "#ff0000", alpha: 0.5 } });
+    const blue = makeNode("color", 0, 0, { color: { hex: "#0000ff", alpha: 1 } });
+    const mix = makeNode("mixAB", 0, 0, { mix: 0.5 });
+    const button = makeNode("keyButton", 0, 0, { key: "P" });
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = { nodes: [red, blue, mix, button, output], variables: [], edges: [] };
+    const left = withEdge(graph, { from: red.id, to: mix.id, input: "a" })!;
+    const both = withEdge(left, { from: blue.id, to: mix.id, input: "b" })!;
+    const routed = withEdge(both, { from: mix.id, to: output.id, input: "image" })!;
+    const target = new EventTarget();
+    const controls = { keys: new HeldKeys(target), floats: new FloatMemory() };
+    withRenderer((renderer, canvas) => {
+      const frames = new FrameRenderer(renderer, createVideoPoolManager({ resolveMediaUrl: name => name }), createMetrics());
+      const render = ({ screens, namedScreens }: ReturnType<typeof compileLiveGraph>) => {
+        frames.render(screens, namedScreens, 0.25, 1, 0.25);
+        return readPixel(canvas, 50, 50);
+      };
+      const expectPixel = (actual: number[], expected: number[]) =>
+        actual.forEach((value, i) => expect(Math.abs(value - expected[i])).toBeLessThanOrEqual(2));
+      expectPixel(render(compileLiveGraph(routed)), [64, 0, 128, 191]);
+      const wired = withEdge(routed, { from: button.id, to: mix.id, input: "mix" })!;
+      const live = compileLiveGraph(keepCompatibleEdges(wired), undefined, undefined, controls);
+      expectPixel(render(live), [128, 0, 0, 128]);
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP" }));
+      expect(render(live)).toEqual([0, 0, 255, 255]);
+      expect(render(live)).toEqual([0, 0, 255, 255]);
+      target.dispatchEvent(new KeyboardEvent("keyup", { key: "p", code: "KeyP" }));
+      expectPixel(render(live), [128, 0, 0, 128]);
+    });
+  });
+
   it("skips isolated Outputs when another Output receives an image through a junction", () => {
     initRegistry();
     const graph = starterGraph();
@@ -381,6 +486,30 @@ describe("NodesDevil graph", () => {
       const [r, g, b, a] = readPixel(canvas, 10, 50);
       expect([g, b, a]).toEqual([r, r, 255]);
       expect(Math.abs(r - leftA)).toBeLessThanOrEqual(2);
+    });
+  });
+
+  it("rounds the values in a per-pixel mask before applying opacity", () => {
+    initRegistry();
+    const ramp = makeNode("colorRamp", 0, 0, {
+      "stop-start": { hex: "#000000", alpha: 0 }, "stop-end": { hex: "#000000", alpha: 1 },
+    });
+    const rounding = makeNode("rounding", 0, 0);
+    const color = makeNode("color", 0, 0, { color: { hex: "#ff0000", alpha: 1 } });
+    const opacity = makeNode("alpha", 0, 0);
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = { nodes: [ramp, rounding, color, opacity, output], variables: [], edges: [
+      { from: ramp.id, output: "mask", to: rounding.id, input: "value" },
+      { from: rounding.id, to: opacity.id, input: "value" },
+      { from: color.id, to: opacity.id, input: "image" },
+      { from: opacity.id, to: output.id, input: "image" },
+    ] };
+    withRenderer((renderer, canvas) => {
+      const frames = new FrameRenderer(renderer, createVideoPoolManager({ resolveMediaUrl: name => name }), createMetrics());
+      const { screens, namedScreens } = compileLiveGraph(graph);
+      frames.render(screens, namedScreens, 0.5, 1, 0.5);
+      expect(readPixel(canvas, 10, 50)[3]).toBe(0);
+      expect(readPixel(canvas, 90, 50)[3]).toBe(255);
     });
   });
 
@@ -983,57 +1112,104 @@ describe("NodesDevil graph", () => {
     expect(sample(0.75, legacy)).toMatchObject({ color: "#0000ff" });
   });
 
-  it("converts white or black to transparency and blends gray over a background", () => {
+  it("preserves source color in Uniform and removes a black background in Color Key", () => {
     initRegistry();
     const background = makeNode("color", 0, 0, { pattern: "red" });
-    const tones = makeNode("color", 0, 0, { pattern: "white #808080 black" });
-    const key = makeNode("alpha", 0, 0, { mode: "white" });
+    const foreground = makeNode("color", 0, 0, { pattern: "blue" });
+    const opacity = makeNode("alpha", 0, 0);
     const stack = makeNode("stack", 0, 0);
     const output = makeNode("output", 0, 0);
     const graph: Graph = {
-      nodes: [background, tones, key, stack, output], variables: [],
+      nodes: [background, foreground, opacity, stack, output], variables: [],
       edges: [
         { from: background.id, to: stack.id, input: "image" },
-        { from: tones.id, to: key.id, input: "image" },
-        { from: key.id, to: stack.id, input: "second" },
+        { from: foreground.id, to: opacity.id, input: "image" },
+        { from: opacity.id, to: stack.id, input: "second" },
         { from: stack.id, to: output.id, input: "image" },
       ],
     };
     withRenderer((renderer, canvas) => {
       const pool = createVideoPoolManager({ resolveMediaUrl: name => name });
       const frames = new FrameRenderer(renderer, pool, createMetrics());
-      const sample = (compiled: ReturnType<typeof compileLiveGraph>, cycle: number) => {
-        frames.render(compiled.screens, compiled.namedScreens, cycle, 1, 0);
+      const sample = () => {
+        const { screens, namedScreens } = compileLiveGraph(graph);
+        frames.render(screens, namedScreens, 0, 1, 0);
         return readPixel(canvas, 50, 50);
       };
 
-      const whiteKey = compileLiveGraph(graph);
-      expect(sample(whiteKey, 0.1)).toEqual([255, 0, 0, 255]);
-      expect(sample(whiteKey, 0.5)).toEqual([128, 0, 0, 255]);
-      expect(sample(whiteKey, 0.9)).toEqual([0, 0, 0, 255]);
+      expect(sample()).toEqual([51, 0, 204, 255]);
+      opacity.data.value = 0;
+      expect(sample()).toEqual([255, 0, 0, 255]);
+      opacity.data.value = 1;
+      expect(sample()).toEqual([0, 0, 255, 255]);
 
-      key.data.mode = "black";
-      const blackKey = compileLiveGraph(graph);
-      expect(sample(blackKey, 0.1)).toEqual([255, 255, 255, 255]);
-      expect(sample(blackKey, 0.5)).toEqual([255, 128, 128, 255]);
-      expect(sample(blackKey, 0.9)).toEqual([255, 0, 0, 255]);
+      opacity.data = { mode: "colorKey", keyColor: { hex: "#000000", alpha: 1 }, value: 0 };
+      foreground.data.pattern = "black";
+      expect(sample()).toEqual([255, 0, 0, 255]);
+      foreground.data.pattern = "white";
+      expect(sample()).toEqual([255, 255, 255, 255]);
     });
   });
 
-  it("restores standalone Luma to Alpha nodes as Opacity modes with the same cables", () => {
+  it("keys out a chosen background with a soft transition and preserves source alpha", () => {
+    initRegistry();
+    const source = makeNode("color", 0, 0);
+    const opacity = makeNode("alpha", 0, 0, { mode: "colorKey" });
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = { nodes: [source, opacity, output], variables: [], edges: [
+      { from: source.id, to: opacity.id, input: "image" },
+      { from: opacity.id, to: output.id, input: "image" },
+    ] };
+    withRenderer((renderer, canvas) => {
+      const frames = new FrameRenderer(renderer, createVideoPoolManager({ resolveMediaUrl: name => name }), createMetrics());
+      const sample = (hex: string, alpha = 1) => {
+        source.data.color = { hex, alpha };
+        const { screens, namedScreens } = compileLiveGraph(graph);
+        frames.render(screens, namedScreens, 0, 1, 0);
+        return readPixel(canvas, 50, 50);
+      };
+      expect(sample("#000000")).toEqual([0, 0, 0, 0]);
+      expect(sample("#00ff00")).toEqual([0, 255, 0, 255]);
+      opacity.data.keyColor = { hex: "#00ff00", alpha: 1 };
+      expect(sample("#00ff00")).toEqual([0, 0, 0, 0]);
+      expect(sample("#00cc00")).toEqual([0, 0, 0, 0]);
+      const [r, g, b, coverage] = sample("#009900");
+      expect(coverage).toBeGreaterThan(0);
+      expect(coverage).toBeLessThan(255);
+      expect(r).toBe(0);
+      expect(b).toBe(0);
+      expect(Math.abs(g - coverage * 0.6)).toBeLessThanOrEqual(1);
+      expect(Math.abs(sample("#009900", 0.5)[3] - coverage / 2)).toBeLessThanOrEqual(1);
+      expect(sample("#ffffff")).toEqual([255, 255, 255, 255]);
+      opacity.data.tolerance = 0;
+      expect(sample("#00ff00")).toEqual([0, 0, 0, 0]);
+      expect(sample("#009900")).toEqual([0, 153, 0, 255]);
+      opacity.data.keyColor = { hex: "#0000ff", alpha: 1 };
+      expect(sample("#0000ff")).toEqual([0, 0, 0, 0]);
+      expect(sample("#00ff00")).toEqual([0, 255, 0, 255]);
+    });
+  });
+
+  it.each([
+    [{ kind: "lumaToAlpha", data: {} }, { value: 1 }],
+    [{ kind: "lumaToAlpha", data: { mode: "black" } }, { mode: "colorKey", keyColor: { hex: "#000000", alpha: 1 } }],
+    [{ kind: "alpha", data: { mode: "black", value: 0.4 } }, { mode: "colorKey", keyColor: { hex: "#000000", alpha: 1 }, value: 0.4 }],
+    [{ kind: "alpha", data: { mode: "white", value: 0.4 } }, { value: 0.4 }],
+    [{ kind: "alpha", data: { mode: "uniform" } }, { mode: "uniform" }],
+  ])("restores %j as Opacity with the same cables", (saved, data) => {
     const graph = starterGraph();
     const [source, output] = graph.nodes;
-    const legacy = { id: "luma", kind: "lumaToAlpha", x: 200, y: 96, data: { mode: "black" } };
+    const legacy = { id: "opacity", x: 200, y: 96, ...saved };
     const edges = [{ from: source.id, to: legacy.id, input: "image" }, { from: legacy.id, to: output.id, input: "image" }];
     const draft = { ...graph, nodes: [source, legacy, output], edges };
-    const live = { ...draft, nodes: [source, { ...legacy, data: {} }, output] };
+    const live = { ...draft, tempoRate: 1 };
     const key = "nodesdevil-session-v1";
     const previous = localStorage.getItem(key);
     try {
       localStorage.setItem(key, JSON.stringify({ draft, live, view: { x: 0, y: 0, zoom: 1, previews: [legacy.id] }, media: [] }));
       const restored = loadNodes()!;
-      expect(restored.draft.nodes[1]).toEqual({ ...legacy, kind: "alpha" });
-      expect(restored.live?.nodes[1]).toEqual({ ...legacy, kind: "alpha", data: { mode: "white" } });
+      expect(restored.draft.nodes[1]).toEqual({ ...legacy, kind: "alpha", data });
+      expect(restored.live?.nodes[1]).toEqual({ ...legacy, kind: "alpha", data });
       expect(restored.draft.edges).toEqual(edges);
       expect(restored.live?.edges).toEqual(edges);
       expect(restored.view.previews).toEqual([legacy.id]);
@@ -1041,7 +1217,11 @@ describe("NodesDevil graph", () => {
       if (previous === null) localStorage.removeItem(key);
       else localStorage.setItem(key, previous);
     }
-    expect(referenceNode("lumaToAlpha", [])).toEqual({ kind: "alpha", data: { mode: "white" } });
+  });
+
+  it("offers both Opacity modes from their code references", () => {
+    expect(referenceNode("colorKey", [])).toEqual({ kind: "alpha", data: { mode: "colorKey" } });
+    expect(referenceNode("lumaToAlpha", [])).toBeUndefined();
     expect(referenceNode("alpha", [])).toEqual({ kind: "alpha" });
   });
 

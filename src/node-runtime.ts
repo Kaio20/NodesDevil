@@ -1,4 +1,5 @@
-import { arrange, Pattern, pure, reify, sequence, slowcat, sine, cosine, saw, isaw, tri, square, mouseX, mouseY, stack, silence } from "@strudel/core";
+import { arrange, Pattern, pure, reify, sequence, signal, slowcat, sine, cosine, saw, isaw, tri, square, mouseX, mouseY, stack, silence } from "@strudel/core";
+import type { FloatInputs, FloatMemoryInputs, LiveControls } from "./node-live-controls";
 import { mini } from "@strudel/mini";
 import { color } from "./color-pattern";
 import { replaceColorPatternTokens } from "./node-color-pattern";
@@ -20,7 +21,7 @@ import { WebGLRenderer } from "./webgl-renderer";
 import { createVideoPoolManager } from "./video-pool-manager";
 import { hashStr, withLayoutCounter } from "./layout-counter";
 import { collectScreens, getNamedScreenIndices, nextAutoRenderName, registerAutoHidden, resetRegistry, restoreRegistry, snapshotRegistry } from "./pattern-registry";
-import { acceptsPixelField, expressionInputType, expressionOperations, fftBands, graphTempoRate, graphTimeUpdates, inputsFor, isFontVariation, isPixelOutput, isRenderable, isVariableSetter, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputType, pitchClasses, playbackCycles, previewType, rampInterpolation, rampStops, sequenceCyclesId, signalGraph, testCardStrips, variableFor, VIDEO_TEST_CARD, type Band, type Graph, type GraphEdge, type GraphNode, type Literal } from "./node-graph";
+import { acceptsPixelField, expressionInputType, expressionOperations, fftBands, graphTempoRate, graphTimeUpdates, inputsFor, isFontVariation, isPixelOutput, isRenderable, isVariableSetter, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputType, patternEffectFor, pitchClasses, playbackCycles, previewType, rampInterpolation, rampStops, roundNumber, sequenceCyclesId, signalGraph, testCardStrips, variableFor, VIDEO_TEST_CARD, type Band, type Graph, type GraphEdge, type GraphNode, type Literal } from "./node-graph";
 import { gradientSampler, type Gradient } from "./gradient";
 import { renderBeforeEffect } from "./effects-controls";
 import { clampUnit, colorCss, colorFromCss, colorHex, isColorValue, rgbFromHex, rgbHex, whiteColor, type ColorValue } from "./color-value";
@@ -54,7 +55,7 @@ class PixelField {
 
 type UniformValue = Pattern | Literal;
 type Value = UniformValue | PixelField;
-type PreviewValue = { layer: string; sceneStill?: boolean } | { value: Value; elapsed?: boolean } | { error: string } | { empty: true };
+type PreviewValue = { layer: string; message: string } | { value: Value; elapsed?: boolean } | { error: string } | { empty: true };
 const sceneSource = /(?:^|[\s<\[,(])(?:all|prev)(?=$|[\s>\],):*?!/@])/;
 const scenePreviewMessage = "This source uses the full scene. Run to see it in Output.";
 const sceneStillMessage = "Still from Output. Effects are previewed on this fixed frame. Run to see live feedback in Output.";
@@ -200,6 +201,8 @@ interface RuntimeContext {
   incoming: Map<string, GraphEdge>;
   nodes: Map<string, GraphNode>;
   sceneStill: () => HTMLCanvasElement;
+  controls?: LiveControls;
+  floatInputs: Map<string, FloatMemoryInputs>;
 }
 
 export class NodeInputError extends Error {
@@ -212,8 +215,9 @@ function buildValues(
   graph: Graph, preview: boolean,
   transport = new NodeTransport(), motions = new NodeMotions(new NodeTime(graphTempoRate(graph), 0, graphTimeUpdates(graph))),
   pixelSamples = new Map<string, PixelSample>(),
-  getSceneStill?: () => HTMLCanvasElement | undefined,
+  getSceneStill?: () => HTMLCanvasElement | undefined, controls?: LiveControls,
 ) {
+  const floatInputs = new Map<string, FloatMemoryInputs>();
   const values = new Map<string, Value>();
   const uniformFields = new Map<PixelField, Pattern>();
   const visiting = new Set<string>();
@@ -280,19 +284,21 @@ function buildValues(
             }
           }
           // withValue preserves per-event sampling for random signal sources.
-          if (socket.unitInterval) value = reify(value).withValue((item: unknown) => clampUnit(Number(item)));
+          if (socket.unitInterval) value = node.kind === "mixAB"
+            ? mapScalar(value, (item: unknown) => clampUnit(Number(item)))
+            : reify(value).withValue((item: unknown) => clampUnit(Number(item)));
           return [[socket.id, value] as const];
         }
         if (socket.optional) return [];
         throw new NodeInputError(`${socket.label} needs a connection.`, node.id, socket.id);
       }));
       const value = withLayoutCounter(hashStr(node.id), () => buildNode(node, inputs, graph, preview, setters, read,
-        { transport, motions, incoming, nodes, sceneStill }, output));
+        { transport, motions, incoming, nodes, sceneStill, controls, floatInputs }, output));
       values.set(key, value);
       return value;
     } finally { readStack.pop(); visiting.delete(id); }
   };
-  return { read, usesSceneStill: (id: string, output?: string) => sceneReads.has(JSON.stringify([id, output])) };
+  return { read, floatInputs, usesSceneStill: (id: string, output?: string) => sceneReads.has(JSON.stringify([id, output])) };
 }
 
 function buildNode(
@@ -300,6 +306,8 @@ function buildNode(
   setters: Map<Literal, GraphNode>, read: (id: string) => Value, context: RuntimeContext, output?: string,
 ): Value {
   const image = input.image as Pattern;
+  const effect = patternEffectFor(node.kind);
+  if (effect) return call(image, effect.method, input[effect.input]);
   if (isFontVariation(node.kind)) {
     let styled = image;
     for (const [tag, value] of Object.entries(input)) {
@@ -337,6 +345,38 @@ function buildNode(
     }
     case "testCard": return makeTestCard();
     case "constant": return input.value;
+    case "floatMemory": {
+      context.floatInputs.set(node.id, input as FloatMemoryInputs);
+      return signal(() => context.controls?.floats.value(node.id) ?? 0);
+    }
+    case "keyButton": {
+      const keys = reify(input.key);
+      return signal((cycle: number) => context.controls?.keys.value(String(keys.queryArc(cycle, cycle)[0]?.value ?? "")) ?? 0);
+    }
+    case "mixAB": {
+      const { a, b, mix } = input;
+      if (outputType(graph, node) === "visual") {
+        if (mix === 0 || mix === 1) return renderLayer(node.id, (mix === 0 ? a : b) as Pattern);
+        const weight = reify(mix);
+        const crossfade = (image: Value) => weight.withValue((t: number) => t > 0 && t < 1 ? image : silence).innerJoin();
+        const left = renderLayer(`${node.id}_a`, crossfade(a));
+        const right = renderLayer(`${node.id}_b`, crossfade(b));
+        return renderLayer(node.id, weight.withValue((t: number) => {
+          if (t === 0) return a;
+          if (t === 1) return b;
+          return stack(call(left, "alpha", 1 - t), call(call(right, "alpha", t), "blend", "add"));
+        }).innerJoin());
+      }
+      const interpolate = (left: number, right: number) => (t: number) => left * (1 - t) + right * t;
+      const withRight = (left: number) => (right: number) => interpolate(left, right);
+      const endpoints = a instanceof Pattern
+        ? b instanceof Pattern ? a.withValue(withRight).appBoth(b)
+          : a.withValue((left: number) => interpolate(left, Number(b)))
+        : b instanceof Pattern ? b.withValue(withRight(Number(a)))
+          : interpolate(Number(a), Number(b));
+      if (!(endpoints instanceof Pattern)) return mapScalar(mix as UniformValue, t => endpoints(Number(t)));
+      return mix instanceof Pattern ? endpoints.appBoth(mix) : endpoints.withValue((lerp: (t: number) => number) => lerp(Number(mix)));
+    }
     case "expression": {
       const { id, evaluate } = expressionOperations.find(operation => operation.id === mode) ?? expressionOperations[0];
       const { a, b } = input;
@@ -379,6 +419,10 @@ function buildNode(
       if (!(b instanceof Pattern)) return mapScalar(a, left => evaluate(Number(left), Number(b)));
       if (!(a instanceof Pattern)) return mapScalar(b, right => evaluate(Number(a), Number(right)));
       return a.withValue((left: unknown) => (right: unknown) => evaluate(Number(left), Number(right))).appBoth(b);
+    }
+    case "rounding": {
+      const { value } = input;
+      return value instanceof PixelField ? value.map(item => ({ kind: "round", value: item })) : mapScalar(value, roundNumber);
     }
     case "convert": return convertValue(mode, input[modeFor(node)!.inputs![0].id]);
     case "previousFrame":
@@ -580,21 +624,14 @@ function buildNode(
     case "renderLayer": return renderLayer(node.id, image);
     case "bakeEffects": return call(image, "render");
     case "alpha":
-      if (mode === "white" || mode === "black") return call(image, "lumaToAlpha", mode);
+      if (mode === "colorKey") return call(image, "colorKey", input.keyColor, input.tolerance);
       if (input.value instanceof PixelField) {
         const opacityFieldSrc = bakeImage(fieldRaster(input.value));
         return image.withValue((value: object) => ({ ...value, opacityFieldSrc }));
       }
       return call(image, "alpha", input.value);
-    case "hue": return call(image, "huerot", input.value);
-    case "grey": return call(image, "grey", input.value);
-    case "brightness": return call(image, "brightness", input.value);
-    case "contrast": return call(image, "contrast", input.value);
-    case "pixelate": return call(image, "pixelate", input.value);
-    case "blur": return call(image, "blur", input.value);
     case "smear": return mode === "dilate" || mode === "erode" ? call(image, mode, input.pixels, input.jitter)
       : call(call(image, "smear", input.angle, input.pixels, input.jitter), "smearop", input.reducer);
-    case "barrel": return call(image, "barrel", input.value);
     case "modulate":
     case "matte": {
       const result = call(image, node.kind, input.texture, input.value);
@@ -634,6 +671,7 @@ function buildNode(
     case "junction":
     case "cableEnd": throw new Error("A cable point cannot be evaluated directly.");
   }
+  throw new Error(`Unknown node kind ${node.kind}`);
 }
 
 function previewKey(target: PreviewTarget) {
@@ -661,11 +699,12 @@ function registerGraph(
   draft: Graph, targets?: readonly PreviewTarget[], transport?: NodeTransport,
   motions = new NodeMotions(new NodeTime(graphTempoRate(draft), 0, graphTimeUpdates(draft))),
   trimFrame?: TrimFramePreview, pixelSamples?: Map<string, PixelSample>, sceneStill?: () => HTMLCanvasElement | undefined,
+  controls?: LiveControls,
 ) {
   const graph = signalGraph(draft);
   const outputs = outputNodesForEvaluation(draft);
   const previews = new Map<string, PreviewValue>();
-  const { read, usesSceneStill } = buildValues(graph, targets !== undefined, transport, motions, pixelSamples, sceneStill);
+  const { read, usesSceneStill, floatInputs } = buildValues(graph, targets !== undefined, transport, motions, pixelSamples, sceneStill, controls);
   let tempo: Value = graph.tempoRate === undefined ? graph.tempo ?? CYCLES_PER_SECOND * 60 : CYCLES_PER_SECOND * 60;
   const tempoNode = graph.nodes.filter(node => node.kind === "tempo").at(-1);
   if (tempoNode) {
@@ -702,35 +741,50 @@ function registerGraph(
             });
           }
           registerAutoHidden(layer, image);
-          previews.set(key, { layer, sceneStill: usesSceneStill(id) });
+          const zeroOpacity = node.kind === "alpha" && modeFor(node)?.id === "uniform" && node.data.value === 0 &&
+            !graph.edges.some(edge => edge.to === id && edge.input === "value");
+          const message = [
+            zeroOpacity && "Opacity is 0. The whole image is transparent.",
+            usesSceneStill(id) && sceneStillMessage,
+          ].filter(Boolean).join(" ");
+          previews.set(key, { layer, message });
         } else previews.set(key, { value, elapsed: node.kind === "time" });
       } catch (error) {
         previews.set(key, { error: error instanceof Error ? error.message : String(error) });
       }
     }
   } else {
-    if (!outputs.length) throw new Error("Add an Output node to run this graph.");
+    if (!outputs.length && !graph.nodes.some(node => node.kind === "floatMemory" || node.kind === "keyButton" || node.kind === "mixAB")) {
+      throw new Error("Add an Output node to run this graph.");
+    }
     for (const node of outputs) call(read(node.id) as Pattern, "p", "$");
+    for (const node of graph.nodes) if (node.kind === "floatMemory" && !floatInputs.has(node.id)) read(node.id);
   }
   motions.finish();
-  return { tempo: tempo as number | Pattern, previews, motions };
+  return { tempo: tempo as number | Pattern, previews, motions, floatInputs };
 }
 
 function compile(draft: Graph, targets?: readonly PreviewTarget[], transport?: NodeTransport, motions?: NodeMotions,
-  trimFrame?: TrimFramePreview, pixelSamples?: Map<string, PixelSample>, sceneStill?: () => HTMLCanvasElement | undefined) {
+  trimFrame?: TrimFramePreview, pixelSamples?: Map<string, PixelSample>, sceneStill?: () => HTMLCanvasElement | undefined, controls?: LiveControls) {
   const previous = snapshotRegistry();
   resetRegistry();
   try {
-    const result = registerGraph(draft, targets, transport, motions, trimFrame, pixelSamples, sceneStill);
+    const result = registerGraph(draft, targets, transport, motions, trimFrame, pixelSamples, sceneStill, controls);
     const screens = collectScreens();
     const namedScreens = getNamedScreenIndices();
     return { ...result, screens, namedScreens, registry: snapshotRegistry() };
   } finally { restoreRegistry(previous); }
 }
 
-export function compileLiveGraph(graph: Graph, transport?: NodeTransport, motions?: NodeMotions) { return compile(graph, undefined, transport, motions); }
+export function compileLiveGraph(graph: Graph, transport?: NodeTransport, motions?: NodeMotions, controls?: LiveControls) {
+  return compile(graph, undefined, transport, motions, undefined, undefined, undefined, controls);
+}
 
-export function registerLiveGraph(graph: Graph) { return registerGraph(graph).tempo; }
+export function registerLiveGraph(graph: Graph, transport?: NodeTransport, controls?: LiveControls, bind?: (inputs: FloatInputs) => void) {
+  const result = registerGraph(graph, undefined, transport, undefined, undefined, undefined, undefined, controls);
+  bind?.(result.floatInputs);
+  return result.tempo;
+}
 
 export function readLiveGraph(graph: Graph) { return buildValues(signalGraph(graph), false).read; }
 
@@ -770,6 +824,8 @@ export class NodePreviews {
   private idleSince = 0;
   private unavailable = false;
 
+  constructor(private readonly controls?: LiveControls) {}
+
   draw(graph: Graph, visibleTargets: () => PreviewTarget[], now: number, cycle: number, cps: number, time: NodeTime, ratio: number,
     priority?: string, pinned?: PreviewTarget, trimFrame?: TrimFramePreview, sceneSource?: HTMLCanvasElement) {
     if (now < this.nextFrame) return;
@@ -805,7 +861,7 @@ export class NodePreviews {
       this.graph = graph;
       this.signature = signature;
       this.result = compile(graph, batch, this.transport, new NodeMotions(time, this.result?.motions, cycle), trimFrame,
-        this.pixelSamples, () => this.captureSceneSnapshot(sceneSource));
+        this.pixelSamples, () => this.captureSceneSnapshot(sceneSource), this.controls);
     }
     const result = this.result;
     result.motions.advance(cycle);
@@ -911,8 +967,7 @@ export class NodePreviews {
       context.drawImage(this.canvas, 0, 0);
       target.canvas.hidden = false;
       target.samples.length = 0;
-      const message = preview.sceneStill ? sceneStillMessage : "";
-      if (target.status.textContent !== message) target.status.textContent = message;
+      if (target.status.textContent !== preview.message) target.status.textContent = preview.message;
       return;
     }
     const dynamic = preview.value instanceof Pattern;

@@ -5,6 +5,7 @@ import { makeNode, type Graph } from "./node-graph";
 import { compileLiveGraph } from "./node-runtime";
 import { initRegistry } from "./pattern-registry";
 import { sidebarDrop } from "./node-sidebar-drag";
+import { setupReference } from "./reference";
 import "./nodesdevil.css";
 
 function mountEditor(initial: Graph) {
@@ -132,6 +133,78 @@ it("lists Color directly above Constant and keeps the test card inside Texture",
     await results.getByRole("button", { name: "Texture", exact: true }).click();
     const defaultTexture = editor.host.querySelector('[data-kind="texture"] .nd-choice-trigger');
     expect(defaultTexture?.textContent).toContain("Test Card");
+  } finally {
+    editor.host.remove();
+  }
+});
+
+it("lists Playback, Layout, and Signals alphabetically in Add Node and the Reference", async () => {
+  const { host } = mountEditor({ nodes: [], edges: [], variables: [] });
+  const reference = document.createElement("div");
+  setupReference(reference);
+  const expectAlphabetical = (names: string[]) => {
+    expect(names.length).toBeGreaterThan(1);
+    expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b, "en")));
+  };
+  try {
+    await page.getByRole("button", { name: "Add Node" }).click();
+    for (const category of ["Playback", "Layout", "Signals"]) {
+      await page.getByRole("button", { name: category, exact: true }).click();
+      expectAlphabetical([...host.querySelectorAll(".nd-menu-item")].map(row => row.textContent!));
+
+      const links = [...reference.querySelectorAll<HTMLAnchorElement>(`#ref-nav-${category.toLowerCase()} a`)];
+      expectAlphabetical(links.map(link => link.textContent!.replace(/\(\)$/, "")));
+      const section = reference.querySelector(`#ref-cat-${category}`)!.closest("section")!;
+      expect([...section.querySelectorAll(".ref-entry")].map(entry => `#${entry.id}`)).toEqual(links.map(link => link.hash));
+    }
+  } finally {
+    host.remove();
+  }
+});
+
+it("finds Crossfade and Remap Range under Expressions", async () => {
+  const source = makeNode("constant", 300, 100, { mode: "number", value: 0.5 });
+  const editor = mountEditor({ nodes: [source], edges: [], variables: [] });
+  const { host } = editor;
+  const menuButton = (name: string) => page.getByRole("button", { name, exact: true });
+  const search = page.getByRole("searchbox", { name: "Search nodes" });
+  try {
+    await menuButton("Add Node").click();
+    await menuButton("Signals").click();
+    await expect.element(menuButton("Keyboard Button")).toBeVisible();
+    await expect.element(menuButton("Crossfade")).not.toBeInTheDocument();
+    await expect.element(menuButton("Remap Range")).not.toBeInTheDocument();
+
+    await menuButton("Expressions").click();
+    await expect.element(menuButton("Crossfade")).toBeVisible();
+    await expect.element(menuButton("Remap Range")).toBeVisible();
+    await search.fill("Crossfade");
+    await expect.element(menuButton("Crossfade")).toBeVisible();
+    await search.fill("A/B Lerp");
+    await menuButton("Crossfade").click();
+    expect(editor.graph.nodes.at(-1)?.kind).toBe("mixAB");
+
+    host.querySelector<HTMLButtonElement>(`[data-port="${source.id}"][data-input=""]`)!.focus();
+    await userEvent.keyboard("{Enter}");
+    await search.fill("Remap Range");
+    await expect.element(menuButton("Remap Range")).toHaveAttribute("data-category", "Expressions");
+    await menuButton("Remap Range").click();
+    const remap = editor.graph.nodes.at(-1)!;
+    expect(remap.kind).toBe("range");
+    expect(editor.graph.edges).toContainEqual({ from: source.id, to: remap.id, input: "signal" });
+  } finally {
+    host.remove();
+  }
+});
+
+it("adds the Rounding node from Expressions", async () => {
+  const editor = mountEditor({ nodes: [], edges: [], variables: [] });
+  try {
+    await page.getByRole("button", { name: "Add Node" }).click();
+    await page.getByRole("button", { name: "Expressions", exact: true }).click();
+    await page.getByRole("region", { name: "Expressions" }).getByRole("button", { name: "Rounding", exact: true }).click();
+    expect(editor.graph.nodes).toMatchObject([{ kind: "rounding" }]);
+    await expect.element(page.getByRole("spinbutton", { name: "Value" })).toHaveValue(0);
   } finally {
     editor.host.remove();
   }
@@ -311,6 +384,44 @@ it("inserts near the clicked point on a cable and shifts the destination chain",
     expect(editor.graph.edges).toContainEqual({ from: dropped.id, to: destination.id, input: "image" });
   } finally {
     editor.host.remove();
+  }
+});
+
+it("keeps the Opacity cable when switching modes", async () => {
+  const opacity = makeNode("alpha", 290, 40, { value: 0.4 });
+  const amount = makeNode("constant", 40, 40, { value: 0.25 });
+  const edges = [{ from: amount.id, to: opacity.id, input: "value" }];
+  const editor = mountEditor({ nodes: [amount, opacity], edges, variables: [] });
+  const mode = () => page.elementLocator(editor.host.querySelector(`[data-node-id="${opacity.id}"]`)!)
+    .getByRole("combobox", { name: "Mode", exact: true });
+  const valuePort = `[data-port="${opacity.id}"][data-input="value"]`;
+  const recentKey = "nodesdevil-recent-colors";
+  const recent = localStorage.getItem(recentKey);
+  try {
+    await expect.element(mode()).toHaveTextContent("Uniform");
+    await mode().click();
+    await expect.element(page.getByRole("option", { name: "Black to Transparent", exact: true })).not.toBeInTheDocument();
+    await page.getByRole("option", { name: "Color Key", exact: true }).click();
+    expect(editor.host.querySelector(valuePort)).toBeNull();
+    expect(editor.graph.edges).toEqual(edges);
+    await expect.element(page.getByRole("spinbutton", { name: "Tolerance" })).toHaveValue(0.35);
+    const swatch = page.getByRole("button", { name: "Background Color", exact: true });
+    await expect.element(swatch).toHaveAttribute("title", "#000000");
+    await swatch.click();
+    const picker = page.getByRole("dialog", { name: "Background Color picker" });
+    await expect.element(picker.getByRole("slider", { name: "Alpha" })).not.toBeInTheDocument();
+    await picker.getByRole("textbox", { name: "Hex" }).fill("#0080ff");
+    await userEvent.keyboard("{Enter}{Escape}");
+    expect(editor.graph.nodes[1].data.keyColor).toEqual({ hex: "#0080ff", alpha: 1 });
+    await mode().click();
+    await page.getByRole("option", { name: "Uniform", exact: true }).click();
+    expect(editor.host.querySelector(valuePort)).not.toBeNull();
+    expect(editor.graph.nodes[1].data.value).toBe(0.4);
+    expect(editor.graph.edges).toEqual(edges);
+  } finally {
+    editor.host.remove();
+    if (recent === null) localStorage.removeItem(recentKey);
+    else localStorage.setItem(recentKey, recent);
   }
 });
 

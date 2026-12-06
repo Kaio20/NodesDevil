@@ -18,6 +18,30 @@ function runExport(code: string) {
 }
 
 describe("PicoDevil node export", () => {
+  it("rounds fixed and patterned values to integers in the graph and exported code", () => {
+    const image = makeNode("screen", 0, 0, { pattern: "red" });
+    const rounding = makeNode("rounding", 0, 0, { value: 1.6 });
+    const position = makeNode("position", 0, 0);
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = { nodes: [image, rounding, position, output], variables: [], edges: [
+      { from: rounding.id, to: position.id, input: "x" },
+      { from: image.id, to: position.id, input: "image" },
+      { from: position.id, to: output.id, input: "image" },
+    ] };
+    const screens = () => [...runExport(exportNodeCode(graph, [])), ...compileLiveGraph(graph).screens];
+    for (const screen of screens()) {
+      expect(screen.queryArc(0, 0)[0].value.x).toBe(2);
+    }
+
+    const signal = makeNode("numberPattern", 0, 0, { pattern: "1.4 1.5 -1.5 -1.6 -0.2" });
+    graph.nodes.push(signal);
+    graph.edges.push({ from: signal.id, to: rounding.id, input: "value" });
+    for (const screen of screens()) {
+      const positions = [0.1, 0.3, 0.5, 0.7, 0.9].map(cycle => screen.queryArc(cycle, cycle)[0].value.x);
+      expect(positions).toEqual([1, 2, -1, -2, 0]);
+    }
+  });
+
   it("keeps the top-left sample when exporting a Mask wired to a Float input", () => {
     const graph = starterGraph();
     const [image, output] = graph.nodes;
@@ -268,7 +292,7 @@ describe("PicoDevil node export", () => {
     expect(screen.queryArc(0, 0)[0].value.text).toBe(content);
   });
 
-  it("keeps native position controls after a per-pixel opacity mask", () => {
+  it("keeps native position controls after opacity masks", () => {
     const color = makeNode("color", 0, 0);
     const ramp = makeNode("colorRamp", 0, 0);
     const opacity = makeNode("alpha", 0, 0);
@@ -292,6 +316,21 @@ describe("PicoDevil node export", () => {
     const reference = compileLiveGraph(graph).screens;
     expect(screens).toHaveLength(reference.length);
     expect(screens.at(-1)?.queryArc(0, 0)[0].value).toEqual(reference.at(-1)?.queryArc(0, 0)[0].value);
+
+    opacity.data.mode = "black";
+    const keyedCode = exportNodeCode(graph, []);
+    expect(keyedCode).toContain(".colorKey('#000000', 0.35)");
+    expect(keyedCode).not.toContain("nodeGraphValues(");
+    const migratedTile = compileLiveGraph(graph).screens.at(-1)?.queryArc(0, 0)[0].value;
+    expect(migratedTile).toMatchObject({ colorKey: { hex: "#000000", alpha: 1 }, x: 0.25, y: 0.75 });
+
+    const keyColor = { hex: "#0000ff", alpha: 1 };
+    opacity.data = { mode: "colorKey", keyColor, tolerance: 0.25 };
+    const colorKeyCode = exportNodeCode(graph, []);
+    expect(colorKeyCode).toContain(".colorKey('#0000ff', 0.25)");
+    const keyedTile = { colorKeyTolerance: 0.25, x: 0.25, y: 0.75 };
+    expect(runExport(colorKeyCode).at(-1)?.queryArc(0, 0)[0].value).toMatchObject({ ...keyedTile, colorKey: keyColor.hex });
+    expect(compileLiveGraph(graph).screens.at(-1)?.queryArc(0, 0)[0].value).toMatchObject({ ...keyedTile, colorKey: keyColor });
   });
 
   it("exports space_tv in classic order and ignores unused branches when naming patterns", () => {

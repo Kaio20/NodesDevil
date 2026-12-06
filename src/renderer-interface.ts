@@ -6,6 +6,11 @@ export type FitMode = typeof fitModes[number];
 export const blendModes = ["source-over", "lighter", "add", "multiply", "screen", "destination-out", "subtract", "min", "max"] as const;
 export type BlendMode = typeof blendModes[number];
 export type LumaKey = "white" | "black";
+export const DEFAULT_COLOR_KEY_TOLERANCE = 0.35;
+export interface ColorKey {
+  rgb: readonly [number, number, number];
+  tolerance: number;
+}
 
 /**
  * Shared prefix for every hidden FBO layer picodevil auto-registers (modulate
@@ -82,6 +87,8 @@ export interface TileParams {
   brightness: number;
   /** Which end of the brightness range becomes transparent. */
   lumaToAlpha?: LumaKey;
+  /** Background RGB and the color distance over which it fades to transparent. */
+  colorKey?: ColorKey;
   /** RGB lookup ramp indexed by the input pixel's brightness. */
   colorRamp?: Gradient;
   /** Tint hue target in [0,1] turns. */

@@ -16,6 +16,7 @@ import { attachCatalogTextureDrag, makeCatalogTextureCell, makeTextureCatalog } 
 import { getTexturePacks, useCatalogTexture, type CatalogTexture } from "./texture-library";
 import type { NodeDrop } from "./node-graph";
 import { phosphorIcon } from "./icons";
+import { isDesktop, copyMediaToLibrary, canPrepareMedia, prepareDesktopMedia, cancelDesktopPreparation } from "./desktop-media";
 
 type ViewMode = "edit" | "view";
 const FLIP_MS = 300;
@@ -26,7 +27,7 @@ function isMediaUrl(value: string): boolean {
     try { return /^(?:https?:)?\/\/[^/\s]/i.test(value) && !/\s/.test(value) && Boolean(new URL(value, document.baseURI).hostname); }
     catch { return false; }
   }
-  if (/^(?:blob:|local-texture:|data:(?:image|video)\/)/i.test(value)) return true;
+  if (/^(?:blob:|local-texture:|local-media:|data:(?:image|video)\/)/i.test(value)) return true;
   return !/[\s:]/.test(value) && (/^\//.test(value) || /\//.test(value.split(/[?#]/)[0]) ||
     /\.(?:mp4|m4v|webm|mov|mkv|avi|ogv|png|apng|jpe?g|gif|webp|avif|svg|bmp|ico)(?:[?#]|$)/i.test(value));
 }
@@ -338,8 +339,37 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
     catalog?.showLibrary();
   }
 
+  let activeImport: AbortController | undefined;
+  let cancelImport: HTMLButtonElement;
+
+  async function copyDesktopFiles(files: readonly File[]) {
+    if (activeImport) { showToast("A media import is already running"); return; }
+    const operation = new AbortController();
+    activeImport = operation;
+    cancelImport.hidden = false;
+    try {
+      for (const file of files) {
+        if (operation.signal.aborted) break;
+        try {
+          const url = await copyMediaToLibrary(file, operation.signal);
+          addMedia(url, file.name.replace(/\.[^.]+$/, ""), guessTypeFromFile(file), collection, undefined, file.name);
+        } catch (error) {
+          if (!operation.signal.aborted) showToast(`Could not import ${file.name}\n${String(error)}`);
+        }
+      }
+    } finally {
+      activeImport = undefined;
+      cancelImport.hidden = true;
+    }
+  }
+
   function addFiles(files: FileList) {
     if (files.length === 0) return;
+    if (isDesktop) {
+      void copyDesktopFiles(Array.from(files));
+      catalog?.showLibrary();
+      return;
+    }
     for (const file of files) {
       const type = guessTypeFromFile(file);
       const name = file.name.replace(/\.[^.]+$/, "");
@@ -401,6 +431,13 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
       addUrl(url);
     });
 
+    cancelImport = document.createElement("button");
+    cancelImport.type = "button";
+    cancelImport.className = "pd-btn";
+    cancelImport.textContent = "Cancel import";
+    cancelImport.hidden = true;
+    cancelImport.addEventListener("click", () => activeImport?.abort());
+
     function updateSearch() {
       const value = input.value.trim();
       query = value.toLowerCase();
@@ -439,7 +476,7 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
       }
     });
 
-    addBar.append(input, addBtn, fileInput, camBtn, screenBtn);
+    addBar.append(input, addBtn, fileInput, cancelImport, camBtn, screenBtn);
     return addBar;
   }
 
@@ -601,6 +638,7 @@ export function entryRenderKey(entry: MediaEntry): string {
     entry.thumbnail ?? "",
     String(!!entry.downloading),
     String(!!entry.uploading),
+    String(!!entry.preparing),
     entry.error ?? "",
     String(!!entry.unavailable),
     entry.streamKind ?? "",
@@ -611,6 +649,9 @@ export function entryRenderKey(entry: MediaEntry): string {
 
 /** Shared progress state for the edit row and the compact grid badge. */
 function mediaProgress(entry: MediaEntry): { text: string; short: string; title: string; icon: string } | null {
+  if (entry.preparing) {
+    return { text: "Preparing…", short: "", title: "Preparing a seek-friendly copy", icon: "gear" };
+  }
   if (entry.uploading) {
     const pct = entry.uploadProgress != null ? Math.round(entry.uploadProgress * 100) : null;
     return pct != null && pct < 100
@@ -982,9 +1023,12 @@ function makeRow(entry: MediaEntry, texture?: CatalogTexture): HTMLElement {
   } else {
     // URL input
     const urlInput = document.createElement("input");
-    urlInput.value = entry.url;
+    const managed = isDesktop && entry.url.startsWith("local-media:");
+    urlInput.value = managed ? entry.originalFileName ?? entry.name : entry.url;
+    urlInput.readOnly = managed;
     urlInput.className = "vid-url";
     urlInput.addEventListener("blur", () => {
+      if (managed) return;
       const newUrl = urlInput.value.trim();
       if (newUrl && newUrl !== entry.url) {
         updateUrl(entry.name, newUrl);
@@ -992,6 +1036,34 @@ function makeRow(entry: MediaEntry, texture?: CatalogTexture): HTMLElement {
       }
     });
     row.appendChild(urlInput);
+
+    if (entry.type === "video" && (entry.preparing || canPrepareMedia(entry.url))) {
+      const prepare = document.createElement("button");
+      prepare.type = "button";
+      prepare.className = "pd-btn";
+      prepare.textContent = entry.preparing ? "Cancel" : "Prepare";
+      prepare.title = entry.preparing ? "Cancel preparation" : "Prepare for fast seeking and reverse playback";
+      prepare.addEventListener("click", async () => {
+        const source = entry.url;
+        if (entry.preparing) {
+          await cancelDesktopPreparation(source).catch(error => showToast(String(error)));
+          return;
+        }
+        updateEntry(entry.name, { preparing: true });
+        try {
+          const { url, encoder } = await prepareDesktopMedia(source);
+          if (getAllEntries().includes(entry) && entry.url === source) {
+            updateEntry(entry.name, { url, originalUrl: entry.originalUrl ?? source, unavailable: false });
+            showToast(encoder === "nvenc" ? "Prepared with NVIDIA NVENC" : encoder === "cpu" ? "Prepared with the CPU" : "Prepared copy ready");
+          }
+        } catch (error) {
+          if (String(error) !== "Preparation cancelled") showToast(String(error));
+        } finally {
+          if (getAllEntries().includes(entry)) updateEntry(entry.name, { preparing: false });
+        }
+      });
+      row.appendChild(prepare);
+    }
 
     // Status indicators. Progress comes from mediaProgress() so the initial
     // build and the in-place updateRowProgress() refresh never diverge.

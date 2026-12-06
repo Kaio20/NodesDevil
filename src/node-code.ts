@@ -2,8 +2,8 @@ import { CYCLES_PER_SECOND, normalizeFrameOffset } from "./config";
 import { clampUnit, colorCss, colorFromCss, isColorValue } from "./color-value";
 import { EFFECT_FIELDS, fieldsToBakeBefore } from "./effect-fields";
 import {
-  acceptsPixelField, expressionOperations, fftBands, inputsFor, isFontVariation, isPixelOutput, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputNodesInLayerOrder, outputType,
-  pitchClasses, playbackCycles, rampInterpolation, rampStops, sequenceCyclesId, signalGraph, testCardStrips, VIDEO_TEST_CARD,
+  acceptsPixelField, expressionOperations, fftBands, inputsFor, isFontVariation, isPixelOutput, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputNodesInLayerOrder, outputType, patternEffectFor,
+  pitchClasses, playbackCycles, rampInterpolation, rampStops, roundNumber, sequenceCyclesId, signalGraph, testCardStrips, VIDEO_TEST_CARD,
   type Band, type Graph, type GraphEdge, type GraphNode, type Literal,
 } from "./node-graph";
 import type { MediaEntry } from "./media-registry";
@@ -89,6 +89,9 @@ function cyclesExpression(value: Expression): Expression {
 class IncompleteGraph extends Error {}
 
 export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): string {
+  if (draft.nodes.some(node => node.kind === "floatMemory" || node.kind === "keyButton" || node.kind === "mixAB")) {
+    return `${graphCall("nodeGraph", draft, media)}\n`;
+  }
   const graph = signalGraph(draft);
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   const inputs = new Map<string, Map<string, GraphEdge>>();
@@ -259,6 +262,9 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
       return result;
     }
 
+    const patternEffect = patternEffectFor(node.kind);
+    if (patternEffect) return effect(patternEffect.method, required(patternEffect.input));
+
     switch (node.kind) {
       case "media":
       case "texture": {
@@ -334,6 +340,11 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         return;
       }
       case "expression": return arithmetic(mode, required("a"), required("b"));
+      case "rounding": {
+        const value = required("value");
+        return value.literal !== undefined ? literal(roundNumber(value.literal)) : method(value, "withValue",
+          expression("value => { const number = Number(value); return Number.isFinite(number) ? Math.round(number) || 0 : 0; }"));
+      }
       case "convert": {
         switch (mode) {
           case "booleanToFloat": return numericBoolean(required("boolean"));
@@ -359,7 +370,7 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         const curve = required("curve"), direction = required("direction");
         return curve.literal === "linear" && direction.literal === "inout" ? signal("lerp") : signal("lerp", curve, direction);
       }
-      case "speed": case "late": case "grey": case "brightness": case "contrast": case "pixelate": case "blur": case "barrel": case "scrub":
+      case "speed": case "late": case "scrub":
         return effect(node.kind, value());
       case "sync":
         if (mode === "stack") return effect("syncStack", bounded(value(), 128));
@@ -436,13 +447,15 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
       case "renderLayer": return hiddenLayer(image(), node.data.name);
       case "bakeEffects": return effect("render");
       case "alpha": {
-        if (mode === "white" || mode === "black") return effect("lumaToAlpha", literal(mode));
+        if (mode === "colorKey") {
+          const color = required("keyColor");
+          return effect("colorKey", isColorValue(color.literal) ? literal(color.literal.hex) : color, required("tolerance"));
+        }
         const edge = incoming?.get("value");
         const source = edge && nodes.get(edge.from);
         if (edge && source && isPixelOutput(graph, source, edge.output)) return;
         return effect("alpha", value());
       }
-      case "hue": return effect("huerot", value());
       case "smear": return mode === "dilate" || mode === "erode" ? effect(mode, required("pixels"), required("jitter"))
         : method(effect("smear", required("angle"), required("pixels"), required("jitter")), "smearop", required("reducer"));
       case "modulate": case "matte": {

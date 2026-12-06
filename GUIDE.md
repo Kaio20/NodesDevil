@@ -4,11 +4,26 @@ NodesDevil is a node editor for live visuals, built on Pico Devil and the rhythm
 
 ## Getting started
 
+Run the Windows EXE to open the node graph. The app uses Microsoft Edge WebView2. To build the preview from this checkout, install Node.js, Rust with the MSVC toolchain, and the Visual Studio C++ build tools, then run:
+
 ```
-npm install && npm run dev
+npm ci
+npm run build:preview
 ```
 
-Open the browser to work in the node graph. Select **Code** to open the text editor, or **Export Code** to translate the current draft into runnable PicoDevil code. The export follows the connections to each Output. A Position node becomes `.x(...)` and `.y(...)`, and cables from signal nodes become expressions in those arguments. Specialized operations such as pixel fields use the NodesDevil runtime. Copy the result into the code editor or share the workspace URL. Select **Nodes** to continue editing, then export again to update the code. Press **Ctrl/Cmd+Enter** to run the active workspace.
+Open the executable under `artifacts/preview`, or run `npm start` to build and open it. Preview builds use their own app data directory. Select **Code** to open the text editor, or **Export Code** to translate the current draft into runnable PicoDevil code. The export follows the connections to each Output. A Position node becomes `.x(...)` and `.y(...)`, and cables from signal nodes become expressions in those arguments. Specialized operations such as pixel fields use the NodesDevil runtime. Select **Nodes** to continue editing, then export again to update the code. Press **Ctrl/Cmd+Enter** to run the active workspace.
+
+In **Videos**, select **Add** or drop a clip into the tab to copy it to the local library. Imported clips work offline after restarting. The managed copies live in the app data `library` folder. Setting `NODESDEVIL_DATA_DIR` before starting the app selects another media data directory, for example on a drive with more space.
+
+Switch **Videos** to its edit view and select **Prepare** to make a seek-friendly copy. Install FFmpeg on `PATH` or set `NODESDEVIL_FFMPEG` to its executable. The app tries NVIDIA NVENC for video encoding and falls back to `libx264` when NVENC is unavailable. The message after preparation identifies the encoder. Set `NODESDEVIL_VIDEO_ENCODER=cpu` to select software encoding. Only one clip is prepared at a time, and the original copy stays in the library.
+
+Live effects and compositing use WebGL2. **Open Output** opens the projection window. Move it to the projector and press **F11** or double-click for fullscreen.
+
+### Windows release
+
+Run `npm run release:bump -- patch` from a clean checkout with GitHub CLI access to `origin` and FFmpeg on the build machine. The command bumps the version, builds the Windows EXE locally, tests the packaged app, and publishes the tested file under that version's tag. Use `minor`, `major`, or a specific stable version when needed.
+
+For separate build and publication steps, bump with `npm version`, then run `npm run build:release` and test the EXE under `artifacts/release`. Use `npm run release:publish` to upload that exact build. It checks the build revision and uploaded checksum. If publication is interrupted after a bump, use the separate commands to finish the same version.
 
 If **Run** reports a missing connection, such as “Image needs a connection,” the affected input turns red. A red outline briefly expands around the input, and a rectangular wave spreads from the socket across the graph. Connect a compatible output to that input and run the graph again. With reduced motion enabled, the red highlight appears without the animations.
 
@@ -37,9 +52,15 @@ Connect two ports to convert automatically between compatible types. The bandage
 | Color → Image or Float | Produces a solid fill or a brightness value multiplied by the color's alpha. |
 | String → Float or Color | Parses a number or a CSS color. Invalid input gives `0` or transparent black. |
 
+In **Opacity → Uniform**, enter `0` for fully transparent, `0.5` for half opacity, or `1` for the incoming image's full opacity.
+
+Choose **Opacity → Color Key** and connect the footage to **Image**. **Background Color** defaults to black. Select green for a greenscreen or pick another backdrop color. Increase **Tolerance** to make more nearby shades transparent with a soft transition. The checkerboard in node previews and Projection shows where the result is transparent. Switch back to **Uniform** to use your previous opacity value or cable.
+
+Saved **Black to Transparent** nodes open as **Color Key** with black selected. Color Key preserves the colors in visible areas.
+
 To use a gradient as a mask, connect **Color Ramp → Image** to the **Opacity** value input on an **Opacity** node. Connect the layer you want to mask to the node's **Image** input. The ramp's dark pixels hide the layer and its light pixels reveal it. Use the ramp's **Mask** output when its stop alpha should control opacity. To fade the entire mask by half, pass it through **Expression → Multiply** with **B** set to `0.5`.
 
-**Expression**, **Range**, Float and Boolean variables, and cable junctions carry pixel values. **Color Ramp → Factor** can use them to look up the ramp at each pixel. **Opacity** applies the mask in canvas coordinates. Inputs such as **Tempo**, position and font size need a single value for the whole frame.
+**Expression**, **Remap Range**, Float and Boolean variables, and cable junctions carry pixel values. Find **Remap Range** under **Add Node → Expressions**. **Color Ramp → Factor** can use them to look up the ramp at each pixel. **Opacity** applies the mask in canvas coordinates. Inputs such as **Tempo**, position and font size need a single value for the whole frame.
 
 ## Font variation in the node graph
 
@@ -69,13 +90,31 @@ Connect two **Barrel** nodes to warp each tile twice. The node graph adds a pass
 
 In **Video Trim → Range**, enter the percentage to remove from the start and from the end. For example, 10% from the start and 20% from the end keeps the section from 10% to 80%. Focus or drag either field to preview its boundary frame. Connected Begin and End signals use positions from 0 to 1 measured from the start of the clip. **Duration** mode uses a begin position and a duration fraction.
 
-Connect a **Waveform** or **Number Pattern** to **Scrub** to scan through the current trim. **Fit Playback** can fill the input event or span a given number of cycles once the clip duration is available. For a beat-synced sequence, use **Split** or **Alternate** on the Video source.
+Connect a **Waveform** or **Number Pattern** to **Scrub** to scan through the current trim. **Fit Playback** can fill the input event or span a given number of cycles once the clip duration is available.
+
+Select **+** on the **Video** source to add another input and show the playback menu. **Full Length** plays each clip for its full duration. **Split Cycle** fits the list into one cycle. **1 per Cycle** plays one clip per cycle in list order.
 
 **Sequence** plays connected images in order. Use **Split Cycle** to fit them into one cycle, **Alternate Cycles** to give each image a cycle, or **Arrange** to enter a length for each image. Use **+** to add rows. For simultaneous layouts, connect **Index** to **Circle Layout** or to **Grid** in **Auto Layout** mode.
 
+## Live controls in the node graph
+
+| Node | Inputs | Output |
+|---|---|---|
+| **Float Memory** | **Input** adds a number or number signal. **Reset** clears the sum. | The running sum, starting at `0`. |
+| **Keyboard Button** | **Key** accepts a suggestion or a typed key name like `K`, `Space`, or `ArrowRight`. | `1` while the key is held and `0` on release or when the editor window loses focus. |
+| **Crossfade** | **A** and **B** take two numbers or two visual sources. **Mix** ranges from `0` to `1`. | A at `0`, B at `1`, and an interpolated number or crossfade between them. |
+
+Select **Run** to activate the graph. In **Float Memory**, enter `2` and press Enter three times, refocusing the field each time, to get `2`, `4`, and `6`. A number pattern adds once per new step, even when two steps have the same value. Continuous inputs are sampled at the graph's **Time Updates** rate, which defaults to 60 samples per second. The sum survives **Run** and starts at `0` when you reopen the graph.
+
+Enter any number in **Reset** and press Enter to clear the sum. Every event from a connected number pattern also clears it, including an event with value `0`. A continuous signal such as **Keyboard Button** resets once when it goes from zero to a nonzero value. If Reset and Input update at the same time, Reset takes priority.
+
+Add **Crossfade** from **Add Node → Expressions**. Connect **Keyboard Button** to **Crossfade → Mix** to show B while holding the assigned key and return to A on release. A **Mix** value of `0.5` gives each image equal weight, including its transparency.
+
 ## Projection calibration
 
-Select **Projection** to show a floating preview of the selected node. It shows the current draft even with the inline preview collapsed. Clearing the selection keeps previewing the last selected node. **Open Output** opens the live composition in its own window.
+Select **Projection** to show a floating preview of the selected node with a title such as **Preview: Opacity**. It shows the current draft even with the inline preview collapsed. Clearing the selection keeps previewing the last selected node. **Open Output** opens the live composition in its own window.
+
+When a preview uses a still from Output, the note appears below the image in both the floating preview and the node's inline preview.
 
 Drag a corner to scale the projection proportionally around the opposite corner. Hold **Alt** while dragging to move only that corner. Drag anywhere along an edge to move its two corners together. Use the arrow keys on a focused corner or edge for small adjustments, hold **Shift** with the arrow keys for larger steps, or press **Escape** to cancel a drag.
 
@@ -85,7 +124,7 @@ Drag a corner to scale the projection proportionally around the opposite corner.
 | **Corner Radius** | Rounds the projected frame. |
 | **Reset** | Restores the full rectangular frame and clears corner rounding. |
 
-Double-click the output or press **F** inside it to toggle fullscreen.
+Press **F11** or double-click inside the output to toggle fullscreen. **F** also works.
 
 ## Case-insensitive API
 

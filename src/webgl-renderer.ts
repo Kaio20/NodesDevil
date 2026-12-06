@@ -10,7 +10,7 @@ import {
   compileInto, OP_FLOATS, MAX_OPS,
   OP_SAMPLE, OP_BARREL, OP_PIXELATE, OP_WRAP,
   OP_CONTRAST, OP_BRIGHTNESS, OP_COLOR_OKLAB, OP_ALPHA,
-  OP_MODULATE, OP_SMEAR, OP_VIGNETTE, OP_MATTE, OP_LUMA_TO_ALPHA, OP_COLOR_RAMP,
+  OP_MODULATE, OP_SMEAR, OP_VIGNETTE, OP_MATTE, OP_LUMA_TO_ALPHA, OP_COLOR_RAMP, OP_COLOR_KEY,
 } from './effect-compiler';
 
 // ---------------------------------------------------------------------------
@@ -217,6 +217,7 @@ out vec4 fragColor;
 #define OP_SMEAR       ${OP_SMEAR}
 #define OP_VIGNETTE    ${OP_VIGNETTE}
 #define OP_LUMA_TO_ALPHA ${OP_LUMA_TO_ALPHA}
+#define OP_COLOR_KEY   ${OP_COLOR_KEY}
 #define OP_COLOR_RAMP  ${OP_COLOR_RAMP}
 #define OP_MATTE       ${OP_MATTE}
 
@@ -575,6 +576,13 @@ void main() {
       float luma = clamp(pdLum(color.rgb), 0.0, 1.0);
       color.a *= a.y > 0.5 ? luma : 1.0 - luma;
       color.rgb = vec3(a.y);
+    } else if (kind == OP_COLOR_KEY) {
+      vec3 delta = clamp(color.rgb, 0.0, 1.0) - a.yzw;
+      // Rec. 709 chroma differences with reduced luma weight for uneven lighting.
+      float luma = pdLum(delta);
+      float distanceToKey = length(vec3((delta.b - luma) * 0.539, (delta.r - luma) * 0.635, luma * 0.5));
+      float tolerance = max(b.x, 0.0001);
+      color.a *= smoothstep(tolerance * 0.5, tolerance, distanceToKey);
     } else if (kind == OP_COLOR_RAMP) {
       float luma = clamp(pdLum(color.rgb), 0.0, 1.0);
       highp float rampU = (luma * ${gradientResolution - 1}.0 + 0.5) / ${gradientResolution}.0;
@@ -825,6 +833,7 @@ interface DrawCommand {
   contrast:     number;
   brightness:   number;
   lumaToAlpha?: TileParams['lumaToAlpha'];
+  colorKey?: TileParams['colorKey'];
   rampTexture: WebGLTexture | null;
   tintHue:      number;
   tintStrength: number;
@@ -1184,6 +1193,7 @@ export class WebGLRenderer implements Renderer {
   beginFrame(): void {
     const { gl } = this;
     this.framesRendered++;
+    this.texCache.beginFrame();
     this.pendingDraws.length = 0;
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -1475,6 +1485,7 @@ export class WebGLRenderer implements Renderer {
         contrast:     p.contrast ?? 1,
         brightness:   p.brightness ?? 0,
         lumaToAlpha:  p.lumaToAlpha,
+        colorKey:     p.colorKey,
         rampTexture,
         tintHue:      p.tintHue      ?? 0,
         tintStrength: p.tintStrength ?? 0,
@@ -1544,6 +1555,7 @@ export class WebGLRenderer implements Renderer {
       contrast:     p.contrast ?? 1,
       brightness:   p.brightness ?? 0,
       lumaToAlpha:  p.lumaToAlpha,
+      colorKey:     p.colorKey,
       rampTexture,
       tintHue:      p.tintHue      ?? 0,
       tintStrength: p.tintStrength ?? 0,
@@ -1659,6 +1671,7 @@ export class WebGLRenderer implements Renderer {
         contrast:     cmd.contrast,
         brightness:   cmd.brightness,
         lumaToAlpha:  cmd.lumaToAlpha,
+        colorKey:     cmd.colorKey,
         rampTexIndex: unitOf(cmd.rampTexture),
         tintHue:      cmd.tintHue,
         tintStrength: cmd.tintStrength,

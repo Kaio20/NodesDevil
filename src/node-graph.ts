@@ -1,7 +1,7 @@
 import { defaultGradient, maxGradientStops, rgbInterpolations, type Gradient } from "./gradient";
 import { whiteColor, type ColorValue } from "./color-value";
 import { colorPatternTokens } from "./node-color-pattern";
-import { blendModes, fitModes } from "./renderer-interface";
+import { blendModes, DEFAULT_COLOR_KEY_TOLERANCE, fitModes } from "./renderer-interface";
 import { CYCLES_PER_SECOND, MAX_FRAME_HISTORY } from "./config";
 
 export type ValueType = "visual" | "textLayer" | "number" | "text" | "boolean" | "color";
@@ -53,6 +53,7 @@ export interface Socket {
   optional?: boolean;
   dragStep?: number;
   unitInterval?: boolean;
+  rgbOnly?: boolean;
   acceptedTypes?: readonly ValueType[];
 }
 
@@ -68,6 +69,7 @@ interface NodeDefinition {
   help?: string;
   modes?: readonly NodeMode[];
   hidden?: boolean;
+  patternEffect?: { method: string; input: string };
 }
 
 interface OutputSocket {
@@ -101,6 +103,9 @@ const unitInterval = (socket: Socket): Socket => ({ ...socket, unitInterval: tru
 const axes = (x: number, y: number) => [number("x", "X", x), number("y", "Y", y)];
 const effect = (label: string, reference: string, input?: Socket): NodeDefinition => ({
   label, reference: [reference], category: "Image", inputs: input ? [imageInput, input] : [imageInput], output: "visual",
+});
+const patternEffect = (label: string, method: string, input: Socket): NodeDefinition => ({
+  ...effect(label, method, input), patternEffect: { method, input: input.id },
 });
 const signalInput = number("signal", "Signal", 0);
 const gridSize = [number("rows", "Rows", 2, 1), number("columns", "Columns", 2, 1)];
@@ -164,6 +169,7 @@ const conversionModes = [
 export function acceptsPixelField(node: GraphNode, input: string) {
   switch (node.kind) {
     case "expression":
+    case "rounding":
     case "range":
     case "variable":
     case "createVariable":
@@ -175,6 +181,11 @@ export function acceptsPixelField(node: GraphNode, input: string) {
     case "convert": return ["floatToBoolean", "booleanToFloat", "floatToImage", "booleanToImage"].includes(modeFor(node)?.id ?? "");
     default: return false;
   }
+}
+
+export function roundNumber(value: unknown): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.round(number) || 0 : 0;
 }
 
 export const expressionOperations = [
@@ -261,9 +272,9 @@ export const catalog = {
     label: "Video", category: "Sources", inputs: [], output: "visual", reference: ["video"],
     help: "Choose a video. Add another input to build a playlist or a cycle pattern.",
     modes: [
-      { id: "clipEnd", label: "Full", aliases: ["Until Clip Ends"], help: "Play each clip for its full duration." },
-      { id: "listPerCycle", label: "Split", aliases: ["List per Cycle"], help: "Split one cycle evenly across the video list." },
-      { id: "clipPerCycle", label: "Alternate", aliases: ["One Video per Cycle"], help: "Play one entry per cycle in list order." },
+      { id: "clipEnd", label: "Full Length", aliases: ["Until Clip Ends"], help: "Play each clip for its full duration." },
+      { id: "listPerCycle", label: "Split Cycle", aliases: ["List per Cycle"], help: "Split one cycle evenly across the video list." },
+      { id: "clipPerCycle", label: "1 per Cycle", aliases: ["One Video per Cycle", "Alternate"], help: "Play one entry per cycle in list order." },
     ],
   },
   texture: { label: "Texture", help: "Starts with the built-in test image. Choose an image from My textures, a texture pack, or an imported folder.", category: "Sources", inputs: [], output: "visual" },
@@ -316,7 +327,19 @@ export const catalog = {
   pointer: { label: "Pointer", reference: ["mouseX", "mouseY"], category: "Signals", inputs: [], output: "number", outputLabel: "X",
     extraOutputs: [{ id: "y", label: "Y", type: "number" }] },
   numberPattern: { label: "Number Pattern", help: "Sequence numbers with mini-notation. For example, `0 1` plays both values in one cycle, and `<0 1>` alternates them across cycles.", category: "Signals", inputs: [text("pattern", "Pattern", "0 1")], output: "number" },
-  range: { label: "Range", reference: ["range"], category: "Signals", inputs: [signalInput, number("min", "Min", 0), number("max", "Max", 1)], output: "number" },
+  floatMemory: { label: "Float Memory", category: "Signals", output: "number",
+    help: "Input adds to the running total. A new Reset event sets it to 0.",
+    inputs: [
+      { ...number("value", "Input", 0), optional: true, default: undefined },
+      { ...number("reset", "Reset", 0), optional: true, default: undefined },
+    ] },
+  keyButton: { label: "Keyboard Button", aliases: ["Button", "Key"], category: "Signals", output: "number",
+    help: "Output 1 while the assigned keyboard key is held and 0 when released.",
+    inputs: [text("key", "Key", "K")] },
+  mixAB: { label: "Crossfade", aliases: ["Mix", "A/B Lerp"], category: "Expressions",
+    help: "Interpolate two numbers or crossfade two visual inputs. Mix 0 selects A and 1 selects B.",
+    inputs: [number("a", "A", 0), number("b", "B", 1), unitInterval(number("mix", "Mix", 0))], output: "number" },
+  range: { label: "Remap Range", reference: ["range"], category: "Expressions", inputs: [signalInput, number("min", "Min", 0), number("max", "Max", 1)], output: "number" },
   choose: { label: "Choose Number", reference: ["choose"], category: "Signals", inputs: [text("choices", "Choices", "0, 1")], output: "number" },
   segment: { label: "Segment", reference: ["segment"], category: "Signals", inputs: [signalInput, number("value", "Rate", 1)], output: "number" },
   signalRate: {
@@ -339,6 +362,11 @@ export const catalog = {
     modes: expressionOperations.map(({ id, label, aliases, help, right }) => ({
       id, label, aliases, help, inputs: [number("a", "A", 0), number("b", "B", right)],
     })),
+  },
+  rounding: {
+    label: "Rounding", aliases: ["Round", "Integer"], category: "Expressions",
+    inputs: [number("value", "Value", 0)], output: "number", outputLabel: "Rounded",
+    help: "Round each value to the nearest whole number. Halfway values round toward positive infinity.",
   },
   convert: {
     label: "Conversion", category: "Expressions", inputs: [], modes: conversionModes,
@@ -434,19 +462,21 @@ export const catalog = {
     ...effect("Opacity", "alpha"),
     modes: [
       { id: "uniform", label: "Uniform", inputs: [number("value", "Opacity", 0.8)],
-        help: "Set opacity with a Float, or use an image or Float field as a per-pixel mask." },
-      { id: "white", label: "White to Transparent", reference: ["lumaToAlpha"], aliases: ["Luma to Alpha"],
-        help: "Turn white into transparency and keep black. Gray becomes partially transparent black." },
-      { id: "black", label: "Black to Transparent", reference: ["lumaToAlpha"],
-        help: "Turn black into transparency and keep white. Gray becomes partially transparent white." },
+        help: "Set opacity with a Float from 0 to 1, or connect a per-pixel mask." },
+      { id: "colorKey", label: "Color Key", reference: ["colorKey"], aliases: ["Chroma Key", "Greenscreen", "Green Screen"],
+        inputs: [
+          { id: "keyColor", label: "Background Color", type: "color", default: blackColor, rgbOnly: true },
+          unitInterval(number("tolerance", "Tolerance", DEFAULT_COLOR_KEY_TOLERANCE)),
+        ],
+        help: "Make the background color transparent. Increase Tolerance to fade out more similar colors." },
     ],
   },
-  hue: effect("Hue Rotate", "huerot", number("value", "Turns", 0.3)),
-  grey: effect("Grayscale", "grey", number("value", "Amount", 1)),
-  brightness: effect("Brightness", "brightness", number("value", "Amount", 0.2)),
-  contrast: effect("Contrast", "contrast", number("value", "Amount", 1.25)),
-  pixelate: effect("Pixelate", "pixelate", number("value", "Size", 8)),
-  blur: effect("Blur", "blur", number("value", "Radius", 4)),
+  hue: patternEffect("Hue Rotate", "huerot", number("value", "Turns", 0.3)),
+  grey: patternEffect("Grayscale", "grey", number("value", "Amount", 1)),
+  brightness: patternEffect("Brightness", "brightness", number("value", "Amount", 0.2)),
+  contrast: patternEffect("Contrast", "contrast", number("value", "Amount", 1.25)),
+  pixelate: patternEffect("Pixelate", "pixelate", number("value", "Size", 8)),
+  blur: patternEffect("Blur", "blur", number("value", "Radius", 4)),
   smear: { label: "Smear", category: "Image", inputs: [imageInput], output: "visual", modes: [
     { id: "smear", label: "Smear", reference: ["smear", "smearop"], inputs: [
       number("angle", "Angle (turns)", 0), number("pixels", "Distance (px)", 20), number("jitter", "Jitter", 0.5, 0.01),
@@ -456,7 +486,7 @@ export const catalog = {
     { id: "dilate", label: "Dilate", reference: ["dilate"], inputs: [number("pixels", "Radius (px)", 3), number("jitter", "Jitter", 0.5, 0.01)] },
     { id: "erode", label: "Erode", reference: ["erode"], inputs: [number("pixels", "Radius (px)", 3), number("jitter", "Jitter", 0.5, 0.01)] },
   ] },
-  barrel: effect("Barrel", "barrel", number("value", "Amount", 0.2)),
+  barrel: patternEffect("Barrel", "barrel", number("value", "Amount", 0.2)),
   modulate: { label: "Modulate", reference: ["modulate", "modspace"], category: "Image", inputs: [imageInput, { ...imageInput, id: "texture", label: "Modulator" }, number("value", "Amount", 0.1), samplingSpace], output: "visual" },
   matte: { label: "Matte", reference: ["matte", "mattespace"], category: "Image", inputs: [imageInput, { ...imageInput, id: "texture", label: "Matte" }, number("value", "Amount", 1), samplingSpace], output: "visual" },
   text: {
@@ -495,6 +525,11 @@ export const catalog = {
 
 export type NodeKind = keyof typeof catalog;
 export const nodeKinds = Object.keys(catalog) as NodeKind[];
+
+/** Shared execution and export binding for a node that applies a registered pattern effect. */
+export function patternEffectFor(kind: NodeKind) {
+  return (catalog[kind] as NodeDefinition | undefined)?.patternEffect;
+}
 export const valueTypes: ValueType[] = ["number", "text", "boolean", "color", "visual", "textLayer"];
 export const fftBands = ["vol", "bass", "mid", "treble", "centroid", "flatness", "bin", "chroma"] as const;
 export type Band = typeof fftBands[number];
@@ -614,9 +649,26 @@ export function migrateColorRampOutputs(graph: Graph): Graph {
     ? { ...edge, output: "mask" } : edge) };
 }
 
+/** Restore retired Opacity modes in saved sessions and exported graphs. */
+export function migrateOpacityNode(node: GraphNode): GraphNode {
+  const formerLumaNode = String(node.kind) === "lumaToAlpha";
+  if (!formerLumaNode && node.kind !== "alpha") return node;
+  if (node.data.mode === "black") {
+    return { ...node, kind: "alpha", data: { ...node.data, mode: "colorKey", keyColor: blackColor } };
+  }
+  if (formerLumaNode || node.data.mode === "white") {
+    const { mode, ...data } = node.data;
+    data.value ??= 1;
+    return { ...node, kind: "alpha", data };
+  }
+  return node;
+}
+
 /** Resolve cables to their signal sources before evaluating the graph. */
 export function signalGraph(graph: Graph): Graph {
   graph = migrateColorRampOutputs(graph);
+  const migrated = graph.nodes.map(migrateOpacityNode);
+  if (migrated.some((node, index) => node !== graph.nodes[index])) graph = { ...graph, nodes: migrated };
   if (!graph.nodes.some(node => isCablePoint(node) || node.kind === "convert")) return graph;
   const nodes = graph.nodes.filter(node => !isCablePoint(node));
   const receiving = new Set(nodes.map(node => node.id));
@@ -681,10 +733,21 @@ export function outputType(graph: Graph, node: GraphNode, output?: string, seen?
   if (node.kind === "variable") return node.data.mode === "set" ? undefined : variableFor(graph, node)?.type;
   if (node.kind === "createVariable") return valueTypes.find(type => type === node.data.type) ?? "number";
   if (node.kind === "expression") return expressionOutputType(graph, node, seen);
+  if (node.kind === "mixAB") return lerpType(graph, node, seen);
   if (node.kind === "constant") return modeFor(node)?.inputs?.[0]?.type;
   if (node.kind === "junction" || (node.kind === "cableEnd" && node.data.side === "source")) return cableType(node);
   if (node.kind === "convert" && !graph.edges.some(edge => edge.from === node.id)) return;
   return modeFor(node)?.output ?? definition(node.kind).output;
+}
+
+function lerpType(graph: Graph, node: GraphNode, seen = new Set<string>()): ValueType {
+  if (seen.has(node.id)) return "number";
+  seen.add(node.id);
+  try {
+    const a = expressionInputType(graph, node, "a", seen);
+    const b = expressionInputType(graph, node, "b", seen);
+    return [a, b].some(type => isRenderable(type) || type === "color") ? "visual" : "number";
+  } finally { seen.delete(node.id); }
 }
 
 export function outputsFor(graph: Graph, node: GraphNode): readonly OutputSocket[] {
@@ -708,6 +771,15 @@ export function inputsFor(graph: Graph, node: GraphNode, includeInactive = false
   }
   if (node.kind !== "variable") {
     const def = definition(node.kind);
+    if (node.kind === "mixAB") {
+      const type = lerpType(graph, node);
+      return def.inputs.map(socket => {
+        if (socket.id === "mix") return socket;
+        const other = expressionInputType(graph, node, socket.id === "a" ? "b" : "a");
+        return { ...(type === "visual" ? { ...imageInput, id: socket.id, label: socket.label } : socket),
+          acceptedTypes: includeInactive || !other ? addTypes : undefined };
+      });
+    }
     if (node.kind === "video") return Array.from({ length: listInputCount(node) }, (_, index) =>
       ({ id: listInputId("video", index), label: `Video ${index + 1}`, type: "text", optional: true }));
     if (node.kind === "sequence") {
@@ -872,7 +944,7 @@ export function withEdge(graph: Graph, edge: GraphEdge, inferConversion = true, 
   edges.push(edge);
   const nodes = from === source && to === target ? graph.nodes : graph.nodes.map(node => node === source ? from : node === target ? to : node);
   const next = { ...graph, nodes, edges };
-  if (inferConversion && to.kind === "expression") {
+  if (inferConversion && (to.kind === "expression" || to.kind === "mixAB")) {
     const affected = new Set([to]);
     for (const expression of affected) {
       const type = outputType(next, expression);
@@ -884,7 +956,7 @@ export function withEdge(graph: Graph, edge: GraphEdge, inferConversion = true, 
         const socket = inputsFor(next, destination).find(input => input.id === item.input)
           ?? inputsFor(next, destination, true).find(input => input.id === item.input);
         if (socket && (isCablePoint(destination) ? socket.type !== type : !acceptsType(socket, type))) return;
-        if (destination.kind === "expression") affected.add(destination);
+        if (destination.kind === "expression" || destination.kind === "mixAB") affected.add(destination);
       }
     }
   }

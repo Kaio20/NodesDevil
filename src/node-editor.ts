@@ -30,6 +30,7 @@ interface Options {
   save(graph: Graph, view: GraphView): void;
   run(graph: Graph, restart: boolean): Error | null;
   setMotionFactor(node: string, input: string, value: number): boolean;
+  confirmNumber?(node: string, input: string, value: number): void;
   showCode(): void;
   exportCode(graph: Graph): void;
   openReference(entry: RefEntry): void;
@@ -190,6 +191,9 @@ function createNodeMenu(choices: MenuChoice[], choose: (drop: NodeDrop) => void)
       return !terms.length || score ? [{ name: choice.name, drop: choice.drop, category: choice.category, score, exactLabel }] : [];
     });
     if (query.length) matches.sort((a, b) => b.score - a.score || Number(b.exactLabel) - Number(a.exactLabel));
+    else if (active === "Playback" || active === "Layout" || active === "Signals") {
+      matches.sort((a, b) => a.name.localeCompare(b.name, "en"));
+    }
     for (const item of matches) {
       const row = button(item.name, () => choose(item.drop), "nd-menu-item");
       row.dataset.category = item.category;
@@ -807,7 +811,7 @@ export class NodeEditor {
     const body = element("div", "nd-node-body");
     const video = node.kind === "video";
     let playbackPicker: HTMLElement | undefined;
-    if (def.modes) {
+    if (def.modes && (!video || listInputCount(node) > 1)) {
       const choices: SelectChoice[] = def.modes.map(item => [
         item.id, item.label, referenceForNode(node.kind, item).summary, undefined,
         node.kind === "constant" ? item.inputs?.[0]?.type : item.output,
@@ -954,7 +958,7 @@ export class NodeEditor {
           }
           this.editLiteral(node.id, socket.id, value, true);
           if (value) ramp?.setColor(socket.id, value);
-        }, socket.optional, value !== undefined));
+        }, { optional: socket.optional, isSet: value !== undefined, rgbOnly: socket.rgbOnly }));
       } else if (fontAxis && !connected) {
         row.append(this.fontAxisField(node, String(node.data.tag ?? socket.default)));
       } else if (fontFamily && !connected) {
@@ -963,6 +967,22 @@ export class NodeEditor {
         if (!choices.some(([family]) => family === value)) choices.push([value, value]);
         row.append(nodeChoiceField(choices, value, socket.label,
           family => this.editLiteral(node.id, socket.id, family || undefined, true)).field);
+      } else if (!connected && node.kind === "keyButton" && socket.id === "key") {
+        const field = element("input", "nd-field");
+        const keys = element("datalist");
+        keys.id = `nd-keys-${node.id}`;
+        for (const key of ["Space", "Enter", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+          ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`)]) {
+          const option = element("option");
+          option.value = key;
+          keys.append(option);
+        }
+        field.type = "text";
+        field.value = String(node.data.key ?? socket.default);
+        field.setAttribute("list", keys.id);
+        field.setAttribute("aria-label", label);
+        field.addEventListener("change", () => this.editLiteral(node.id, socket.id, field.value.trim(), true));
+        row.append(field, keys);
       } else if (!connected && socket.choices) {
         const value = String(node.data[socket.id] ?? socket.default ?? "");
         const choices = socket.choices.map<SelectChoice>(choice => [choice, choice]);
@@ -1020,8 +1040,24 @@ export class NodeEditor {
           editing = true;
         });
         if (input.type === "number") {
+          let confirming = false;
+          const confirm = (value: number) => {
+            if (!Number.isFinite(value)) return;
+            const normalized = frameOffset ? normalizeFrameOffset(value) : socket.unitInterval ? unitValue(value) : value;
+            this.options.confirmNumber?.(node.id, socket.id, normalized);
+          };
+          input.addEventListener("change", () => { if (!confirming) confirm(input.valueAsNumber); });
+          input.addEventListener("keydown", event => {
+            if (event.key !== "Enter" || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+            event.preventDefault();
+            confirming = true;
+            confirm(input.valueAsNumber);
+            input.blur();
+            confirming = false;
+          });
           bindNumberDrag(input, trimBoundary ? 1 : socket.dragStep, value => {
             this.editLiteral(node.id, socket.id, trimInput ? unitValue(value) : value, true);
+            confirm(value);
             editing = false;
           }, (start, move, finish) => this.track(start, move, finish), timeline && trimInput ? value => {
             const position = value === undefined ? trimValue(trimInput, this.graph.nodes.find(item => item.id === node.id)) : unitValue(value);
@@ -1045,9 +1081,10 @@ export class NodeEditor {
     if (timeline) body.append(timeline.field);
     if (colorPattern && inputs[0]?.type === "color") body.append(this.renderListControls(node));
     if (node.kind === "sequence") body.append(this.renderListControls(node));
-    if (playbackPicker) {
+    if (video) {
       const controls = element("div", "nd-video-controls");
-      controls.append(this.renderListControls(node), playbackPicker);
+      controls.append(this.renderListControls(node));
+      if (playbackPicker) controls.append(playbackPicker);
       body.append(outputRows, controls);
     }
     if (node.kind === "output") {

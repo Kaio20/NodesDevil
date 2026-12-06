@@ -1,9 +1,10 @@
 import { defineConfig } from "vite";
 import referencePlugin from "./vite-plugin-reference";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [referencePlugin()],
   build: {
+    copyPublicDir: mode !== "desktop",
     // harfbuzzjs uses top-level await, which the default browser target
     // (es2020/chrome87/safari14) can't transpile. Raise to targets with TLA support.
     target: ["es2022", "chrome89", "edge89", "firefox89", "safari15"],
@@ -11,4 +12,4 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['harfbuzzjs'],
   },
-});
+}));

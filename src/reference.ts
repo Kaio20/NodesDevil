@@ -41,6 +41,9 @@ for (const source of data) {
   }
 }
 byCategory.get("Nodes")!.entries.push(...nodeEntries.values());
+for (const name of ["Playback", "Layout", "Signals"]) {
+  byCategory.get(name)!.entries.sort((a, b) => a.name.localeCompare(b.name, "en"));
+}
 
 export function referenceForNode(kind: NodeKind, mode?: NodeMode) {
   const def = definition(kind);

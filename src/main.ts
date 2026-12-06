@@ -8,6 +8,7 @@ import { resolveMedia, resolveMediaId, addMedia, clearAll as clearMediaRegistry,
 import { probeHealth, shouldAutoProbeOnStartup } from "./server-config";
 import { initRegistry as initPatternRegistry, restoreRegistry, each, all } from "./pattern-registry";
 import { loadFromUrl, saveToUrl, cancelUrlSave, setUrlWarnCallback, hashLooksCorrupt, persistableMedia, type UrlMediaEntry } from "./url-state";
+import { initializeDesktopMedia, isDesktop } from "./desktop-media";
 import { defaultCode } from "./editor";
 import { pickAutostartCode } from "./examples";
 import { createVideoPoolManager } from "./video-pool-manager";
@@ -24,7 +25,8 @@ import { showFatalOverlay, rendererFailureMessage } from "./fatal-overlay";
 import { FrameRenderer } from "./renderer";
 import type { Renderer } from "./renderer-interface";
 import { EvalController } from "./eval-controller";
-import { graphTempoRate, graphTimeUpdates, starterGraph, type Graph } from "./node-graph";
+import { graphTempoRate, graphTimeUpdates, signalGraph, starterGraph, type Graph } from "./node-graph";
+import { FloatMemory, HeldKeys, type FloatInputs } from "./node-live-controls";
 import { NodeEditor } from "./node-editor";
 import { compileLiveGraph, mediaUrl, NodePreviews, readLiveGraph, registerLiveGraph } from "./node-runtime";
 import { NodeMotions, NodeTime, NodeTransport } from "./node-transport";
@@ -69,7 +71,10 @@ try {
 }
 
 const projection = new NodeProjection(() => { resize(); scheduleFrame(); });
-const previews = new NodePreviews();
+const keys = new HeldKeys(window);
+const liveControls = { floats: new FloatMemory(), keys };
+const codeControls = { floats: new FloatMemory(), keys };
+const previews = new NodePreviews(liveControls);
 
 function resize() {
   const output = projection.outputWindow ?? window;
@@ -130,6 +135,7 @@ const nodeTransport = new NodeTransport();
 const liveTime = new NodeTime();
 const previewTime = new NodeTime();
 let liveMotions = new NodeMotions(liveTime);
+let codeBindings: { inputs: FloatInputs; updates: number } | undefined;
 
 /**
  * Sets the global cycles per second (tempo). Default is 0.5 (one cycle = 2 seconds).
@@ -170,7 +176,9 @@ const evalController = new EvalController({
     fft,
     nodeGraph: (graph: Graph, media: UrlMediaEntry[] = []) => {
       importNodeMedia(media);
-      setCpm(registerLiveGraph(graph));
+      setCpm(registerLiveGraph(graph, nodeTransport, codeControls, inputs => {
+        codeBindings = { inputs, updates: graphTimeUpdates(graph) };
+      }));
     },
     nodeGraphValues: (graph: Graph, media: UrlMediaEntry[] = []) => {
       importNodeMedia(media);
@@ -194,7 +202,16 @@ if (shouldAutoProbeOnStartup()) {
 }
 
 // called from editor on ctrl+enter
-window.pdEval = (code) => evalController.eval(code);
+window.pdEval = (code) => {
+  codeBindings = undefined;
+  const result = evalController.eval(code);
+  if (!result.error) {
+    const now = performance.now();
+    const bindings = codeBindings as { inputs: FloatInputs; updates: number } | undefined;
+    codeControls.floats.bind(bindings?.inputs ?? new Map(), bindings?.updates ?? 60, cpsController.tick(now).cycle, now);
+  }
+  return result;
+};
 
 // Reset tempo to the default cps. Called when loading an example so a previous
 // example's setCps()/setCpm() doesn't carry over into one that doesn't set it.
@@ -238,6 +255,7 @@ function frame() {
     liveMotions.advance(cycle);
   }
   fftUpdateFrame();
+  (mode === "nodes" ? liveControls : codeControls).floats.advance(cycle, rafAbsNow);
 
   frameRenderer.render(evalController.screens, evalController.namedScreens, t, cps, cycle, rafAbsNow);
   projection.presentOutput(canvas);
@@ -292,7 +310,10 @@ let currentCode = defaultCode;
 export function getCurrentCode(): string { return currentCode; }
 
 await textureLibraryReady;
+await initializeDesktopMedia().catch(error => warn(`The local media library could not be opened: ${String(error)}`));
 const urlState = loadFromUrl();
+const desktopCodeKey = "nodesdevil-desktop-code";
+const desktopModeKey = "nodesdevil-desktop-mode";
 const savedNodes = loadNodes();
 const initialGraph = savedNodes?.draft ?? starterGraph();
 const session: NodeSession = savedNodes ?? {
@@ -300,6 +321,7 @@ const session: NodeSession = savedNodes ?? {
   view: { x: 0, y: 0, zoom: 1, previews: [initialGraph.nodes[0].id] },
   media: [],
 };
+let confirmedFloatGraph: Graph | undefined;
 function timeNodeIds(...graphs: (Graph | undefined)[]) {
   return new Set(graphs.flatMap(graph => graph?.nodes.filter(node => node.kind === "time").map(node => node.id) ?? []));
 }
@@ -312,7 +334,7 @@ const timeGraph = session.live ?? initialGraph;
 liveTime.configure(graphTempoRate(timeGraph), graphTimeUpdates(timeGraph), timeStart, true);
 liveTime.trackNodes(timeNodeIds(session.live), timeStart);
 syncPreviewTime(timeStart, true);
-let mode: "nodes" | "code" = urlState ? "code" : "nodes";
+let mode: "nodes" | "code" = urlState || (isDesktop && localStorage.getItem(desktopModeKey) === "code") ? "code" : "nodes";
 if (!urlState && hashLooksCorrupt(window.location.hash)) {
   // The link carried a v1 state envelope that didn't decode (truncated by a chat
   // app/proxy, hand-edited, etc.). Tell the user their work was dropped instead of
@@ -328,7 +350,7 @@ if (urlState) {
   // paired with the CDN defaults the media loader auto-pulls. Flashing examples
   // are excluded via `autostart: false`. Source names resolve at query time, so
   // it renders once the async defaults land — no re-eval needed.
-  currentCode = pickAutostartCode() || defaultCode;
+  currentCode = (isDesktop ? localStorage.getItem(desktopCodeKey) : null) ?? (pickAutostartCode() || defaultCode);
   if (savedNodes) {
     initRegistry(savedNodes.media);
     if (savedNodes.fft) applyFftConfig(savedNodes.fft);
@@ -337,11 +359,15 @@ if (urlState) {
 
 setUrlWarnCallback((msg) => { if (msg) warn(msg); });
 function saveWorkspace() {
-  if (mode === "nodes") {
+  if (mode === "nodes" || isDesktop) {
     session.media = persistableMedia(getAllEntries());
     session.fft = getFftConfig();
     saveNodes(session);
   } else saveToUrl(currentCode, getAllEntries(), getFftConfig());
+  if (isDesktop) {
+    try { localStorage.setItem(desktopCodeKey, currentCode); }
+    catch { /* The code remains available in the editor. */ }
+  }
 }
 
 // --- editor ---
@@ -359,6 +385,10 @@ const nodeHost = document.getElementById("node-editor")!;
 const codeBar = document.getElementById("nd-code-bar")!;
 function showWorkspace(next: typeof mode) {
   mode = next;
+  if (isDesktop) {
+    try { localStorage.setItem(desktopModeKey, mode); }
+    catch { /* The selected workspace remains active. */ }
+  }
   document.body.classList.toggle("nd-mode", next === "nodes");
   nodeHost.hidden = next !== "nodes";
   codeBar.hidden = next !== "code";
@@ -391,13 +421,59 @@ const nodeEditor = new NodeEditor(nodeHost, {
     session.live = { ...live, nodes: live.nodes.map(node => node.id === id ? { ...node, data: { ...node.data, [input]: value } } : node) };
     return true;
   },
+  confirmNumber: (id, input, value) => {
+    const live = confirmedFloatGraph;
+    if (!live || !live.nodes.some(node => node.kind === "floatMemory")) return;
+    const graph = signalGraph(live);
+    const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+    if (!nodes.has(id)) return;
+    const affected = new Set([id]);
+    for (const source of affected) {
+      const node = nodes.get(source);
+      if (node?.kind === "floatMemory") continue;
+      for (const edge of graph.edges) if (edge.from === source) affected.add(edge.to);
+      if (node?.kind === "variable") {
+        for (const other of graph.nodes) {
+          if (other.kind === "variable" && other.data.variable === node.data.variable) affected.add(other.id);
+        }
+      }
+    }
+    const memories = graph.nodes.filter(node => node.kind === "floatMemory" && affected.has(node.id));
+    if (!memories.length) return;
+    const candidate = { ...live, nodes: live.nodes.map(node => node.id === id
+      ? { ...node, data: { ...node.data, [input]: value } } : node) };
+    const now = performance.now();
+    const cycle = cpsController.tick(now).cycle;
+    try {
+      const { floatInputs } = compileLiveGraph(candidate, nodeTransport, new NodeMotions(liveTime, liveMotions, cycle), liveControls);
+      liveControls.floats.advance(cycle, now);
+      const steps = memories.map(node => {
+        const bindings = floatInputs.get(node.id);
+        const updatedValue = (port: "value" | "reset") => {
+          const updated = node.id === id ? port === input : graph.edges.some(edge =>
+            edge.to === node.id && edge.input === port && affected.has(edge.from) && nodes.get(edge.from)?.kind !== "floatMemory");
+          if (!updated) return NaN;
+          const source = bindings?.[port];
+          return Number(source instanceof Pattern ? source.queryArc(cycle, cycle)[0]?.value : source);
+        };
+        return { id: node.id, reset: Number.isFinite(updatedValue("reset")), value: updatedValue("value") };
+      });
+      for (const step of steps) {
+        if (step.reset) liveControls.floats.reset(step.id, cycle);
+        else liveControls.floats.add(step.id, step.value);
+      }
+      confirmedFloatGraph = candidate;
+    } catch (error) {
+      warn(error instanceof Error ? error.message : String(error));
+    }
+  },
   run: (graph, restart) => {
     try {
       const now = performance.now();
       const phase = cpsController.tick(now);
       liveTime.advance(phase.cycle, phase.cps, now);
       const motions = new NodeMotions(liveTime, restart ? undefined : liveMotions, restart ? 0 : phase.cycle);
-      const next = compileLiveGraph(graph, nodeTransport, motions);
+      const next = compileLiveGraph(graph, nodeTransport, motions, liveControls);
       if (restart) {
         cpsController.reset(now);
         nodeTransport.reset(now);
@@ -410,12 +486,14 @@ const nodeEditor = new NodeEditor(nodeHost, {
       const activeTimeNodes = timeNodeIds(graph);
       liveTime.trackNodes(activeTimeNodes, now, restart ? undefined : previewTime);
       const playback = cpsController.tick(now);
+      liveControls.floats.bind(next.floatInputs, graphTimeUpdates(graph), playback.cycle, now);
       liveTime.advance(playback.cycle, playback.cps, now);
       previewTime.advance(playback.cycle, playback.cps, now);
       evalController.screens = next.screens;
       evalController.namedScreens = next.namedScreens;
       previews.refreshSceneSnapshot();
       session.live = graph;
+      confirmedFloatGraph = graph;
       syncPreviewTime(now, restart);
       previewTime.alignNodes(activeTimeNodes, liveTime, now);
       saveWorkspace();

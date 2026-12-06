@@ -7,7 +7,8 @@ import { recoverFromDrawError } from './taint-recovery';
 import { getStreamVideoEl } from './stream-manager';
 import { queryNeeded, type FrameEvent, type NeededSource } from './source-query';
 import { matchSources, type FreePool } from './source-matcher';
-import { AUTO_MOD_PREFIX, AUTO_PIXEL_SAMPLE_PREFIX, type Renderer, type TileParams, type TileSource, type Screen } from './renderer-interface';
+import { AUTO_MOD_PREFIX, AUTO_PIXEL_SAMPLE_PREFIX, DEFAULT_COLOR_KEY_TOLERANCE, type Renderer, type TileParams, type TileSource, type Screen } from './renderer-interface';
+import { clampUnit, colorFromCss, isColorValue, rgbFromHex } from './color-value';
 import { consumerFootprint, requiredModRes, type ModPlan } from './modulate-sizing';
 import { splitEffects } from './effect-fields';
 import { smearModeCode, normModSpace } from './effects-controls';
@@ -775,6 +776,10 @@ export class FrameRenderer {
       return null;
     }
 
+    const keyColor = isColorValue(ev.colorKey) ? ev.colorKey
+      : typeof ev.colorKey === 'string' ? colorFromCss(ev.colorKey) : undefined;
+    const tolerance = Number(ev.colorKeyTolerance);
+
     return {
       source,
       x: px, y: py, w: pw, h: ph,
@@ -797,6 +802,7 @@ export class FrameRenderer {
       contrast:      ev.contrast      !== undefined ? Number(ev.contrast)      : 1,
       brightness:    ev.brightness    !== undefined ? Number(ev.brightness)    : 0,
       lumaToAlpha:   ev.lumaToAlpha === 'white' || ev.lumaToAlpha === 'black' ? ev.lumaToAlpha : undefined,
+      colorKey: keyColor && { rgb: rgbFromHex(keyColor.hex), tolerance: Number.isFinite(tolerance) ? clampUnit(tolerance) : DEFAULT_COLOR_KEY_TOLERANCE },
       colorRamp:     ev.colorRamp,
       tintHue:       ev.tintHue       !== undefined ? Number(ev.tintHue)       : 0,
       tintStrength:  ev.tintStrength  !== undefined ? Number(ev.tintStrength)  : 0,

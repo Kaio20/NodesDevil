@@ -36,7 +36,9 @@ function slider(label: string, className: string) {
   return input;
 }
 
-export function colorField(initial: ColorValue | undefined, label: string, commit: (color: ColorValue | undefined) => void, optional = false, isSet = initial !== undefined) {
+export function colorField(initial: ColorValue | undefined, label: string, commit: (color: ColorValue | undefined) => void,
+  { optional = false, isSet = initial !== undefined, rgbOnly = false } = {}) {
+  if (initial && rgbOnly) initial = { hex: initial.hex, alpha: 1 };
   let current = isSet ? initial : undefined;
   let working = initial ?? whiteColor;
   let [hue, saturation, brightness] = rgbToHsv(rgbFromHex(working.hex));
@@ -78,8 +80,8 @@ export function colorField(initial: ColorValue | undefined, label: string, commi
   hex.autofocus = true;
   hex.spellcheck = false;
   hex.autocomplete = "off";
-  hex.maxLength = 9;
-  hex.title = "Hex RGB or RGBA";
+  hex.maxLength = rgbOnly ? 7 : 9;
+  hex.title = rgbOnly ? "Hex RGB" : "Hex RGB or RGBA";
   hexLabel.append("Hex", hex);
 
   const recentLabel = document.createElement("span");
@@ -88,7 +90,9 @@ export function colorField(initial: ColorValue | undefined, label: string, commi
   swatches.className = "nd-color-recents";
   const clear = colorButton("Clear color override", "nd-button nd-color-clear");
   clear.textContent = "Clear color";
-  popover.append(surface, alphaLabel, hexLabel, recentLabel, swatches);
+  popover.append(surface);
+  if (!rgbOnly) popover.append(alphaLabel);
+  popover.append(hexLabel, recentLabel, swatches);
   if (optional) popover.append(clear);
   field.append(trigger, popover);
 
@@ -112,7 +116,8 @@ export function colorField(initial: ColorValue | undefined, label: string, commi
   };
 
   const refreshRecent = () => {
-    swatches.replaceChildren(...recent.map(value => {
+    swatches.replaceChildren(...recent.map(saved => {
+      const value = rgbOnly ? { hex: saved.hex, alpha: 1 } : saved;
       const swatch = colorButton(`Use ${colorHex(value)}`, "nd-color-swatch");
       swatch.title = colorHex(value);
       swatch.style.setProperty("--nd-swatch", colorCss(value));
@@ -183,7 +188,7 @@ export function colorField(initial: ColorValue | undefined, label: string, commi
   hex.addEventListener("change", () => {
     const value = parseHexColor(hex.value, working.alpha);
     if (!value) { hex.setAttribute("aria-invalid", "true"); return; }
-    working = value;
+    working = rgbOnly ? { hex: value.hex, alpha: 1 } : value;
     [hue, saturation, brightness] = rgbToHsv(rgbFromHex(value.hex));
     apply();
   });

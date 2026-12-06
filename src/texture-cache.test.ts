@@ -127,6 +127,26 @@ describe("TextureCache: hold last frame during a seek/stall", () => {
     const el = mockVideo({ seeking: true, readyState: 1 });
     expect(cache.get({ kind: "video", el } as TileSource)).toBeNull();
   });
+
+  it("uploads a shared video only once per rendered frame, including after reuse", () => {
+    const gl = makeGL();
+    const cache = new TextureCache(gl);
+    const el = mockVideo();
+    const uploads = instrument(gl);
+
+    cache.beginFrame();
+    const first = cache.get({ kind: "video", el });
+    expect(cache.get({ kind: "video", el })).toBe(first);
+    expect(uploads()).toBe(1);
+
+    cache.beginFrame();
+    expect(cache.get({ kind: "video", el })).toBe(first);
+    expect(uploads()).toBe(2);
+
+    cache.release(el);
+    expect(cache.get({ kind: "video", el })).not.toBe(first);
+    expect(uploads()).toBe(3);
+  });
 });
 
 describe("TextureCache colour LRU cap", () => {

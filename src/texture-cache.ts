@@ -48,6 +48,8 @@ export class TextureCache {
   private elementTextures = new WeakMap<SourceElement, WebGLTexture>();
   /** Whether a static source (image) has had its first upload. */
   private uploaded = new WeakSet<SourceElement>();
+  private frame = 0;
+  private dynamicUploadFrame = new WeakMap<SourceElement, number>();
   /** Colour textures, keyed by "r,g,b" integer string. Insertion-ordered for LRU. */
   private readonly colorTextures = new Map<string, WebGLTexture>();
   private readonly gradientTextures = new Map<Gradient, WebGLTexture>();
@@ -56,6 +58,10 @@ export class TextureCache {
 
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
+  }
+
+  beginFrame(): void {
+    this.frame++;
   }
 
   /**
@@ -113,7 +119,7 @@ export class TextureCache {
     const frameStale = el.seeking === true || (el as HTMLVideoElement).readyState < 2; // < HAVE_CURRENT_DATA
     if (source.kind === 'video') {
       if (!frameStale) {
-        this.upload(tex, el);
+        this.uploadDynamic(tex, el, false);
         this.uploaded.add(el);
       } else if (!this.uploaded.has(el)) {
         // Never decoded a frame yet — nothing to hold, so don't draw a blank texture.
@@ -124,7 +130,8 @@ export class TextureCache {
 
     const isDynamic = source.kind === 'stream';
     if (isDynamic || !this.uploaded.has(el)) {
-      this.upload(tex, el, source.kind === 'stream');
+      if (isDynamic) this.uploadDynamic(tex, el, true);
+      else this.upload(tex, el);
       this.uploaded.add(el);
     }
     return tex;
@@ -150,6 +157,7 @@ export class TextureCache {
     if (tex && !this.gl.isContextLost()) this.gl.deleteTexture(tex);
     this.elementTextures.delete(el);
     this.uploaded.delete(el);
+    this.dynamicUploadFrame.delete(el);
   }
 
   /**
@@ -166,6 +174,7 @@ export class TextureCache {
     // fresh collections.
     this.elementTextures = new WeakMap();
     this.uploaded = new WeakSet();
+    this.dynamicUploadFrame = new WeakMap();
     this.canvasTextures = new WeakMap();
     this.uploadedCanvases = new WeakSet();
   }
@@ -244,6 +253,14 @@ export class TextureCache {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     return tex;
+  }
+
+  private uploadDynamic(tex: WebGLTexture, el: SourceElement, useCanvas: boolean): void {
+    // Effects and multiple tiles can sample the same source in this draw. The
+    // next presentation of the source is captured at the next beginFrame.
+    if (this.dynamicUploadFrame.get(el) === this.frame) return;
+    this.upload(tex, el, useCanvas);
+    this.dynamicUploadFrame.set(el, this.frame);
   }
 
   private upload(tex: WebGLTexture, el: SourceElement, useCanvas = false): void {

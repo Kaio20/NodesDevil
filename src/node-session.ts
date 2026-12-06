@@ -1,4 +1,4 @@
-import { cableType, fontAxisFor, fontVariationFor, graphTempoRate, graphTimeUpdates, isCablePoint, isFontVariation, isRampStops, keepCompatibleEdges, makeNode, migrateColorRampOutputs, migrateTempo, MIN_GRAPH_ZOOM, nodeKinds, outputType, rampInterpolation, valueTypes, type Graph, type GraphNode, type Literal, type NodeKind } from "./node-graph";
+import { cableType, fontAxisFor, fontVariationFor, graphTempoRate, graphTimeUpdates, isCablePoint, isFontVariation, isRampStops, keepCompatibleEdges, makeNode, migrateColorRampOutputs, migrateOpacityNode, migrateTempo, MIN_GRAPH_ZOOM, nodeKinds, outputType, rampInterpolation, valueTypes, type Graph, type GraphNode, type Literal, type NodeKind } from "./node-graph";
 import { defaultGradient, maxGradientStops, rgbInterpolations, type Gradient } from "./gradient";
 import { isColorValue, whiteColor } from "./color-value";
 import type { GraphView } from "./node-editor";
@@ -158,9 +158,8 @@ function restoreGraph(graph?: Graph): Graph | undefined {
   const savedEdges = graph.edges;
   const nodes = graph.nodes.map(node => {
     if (!node || !node.data || typeof node.data !== "object") return node;
-    if (String(node.kind) === "lumaToAlpha") {
-      return { ...node, kind: "alpha" as const, data: { ...node.data, mode: node.data.mode === "black" ? "black" : "white" } };
-    }
+    const opacity = migrateOpacityNode(node);
+    if (opacity !== node) return opacity;
     const variant = formerModes.get(node.kind);
     if (variant) return { ...node, kind: variant[0], data: { ...node.data, mode: variant[1] } };
     const formerFont = formerFontVariations.get(node.kind);

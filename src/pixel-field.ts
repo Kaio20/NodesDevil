@@ -7,7 +7,7 @@ export type PixelExpression =
   | { kind: "image"; layer: string; channel: "luma" | "alpha" }
   | { kind: "gradientAlpha"; gradient: Gradient }
   | { kind: "math"; operator: PixelOperator; a: PixelExpression; b: PixelExpression }
-  | { kind: "clamp" | "boolean"; value: PixelExpression }
+  | { kind: "clamp" | "boolean" | "round"; value: PixelExpression }
   | { kind: "rampAlpha"; value: PixelExpression; gradient: Gradient };
 
 /** What to draw into a hidden framebuffer when a Float field needs rasterizing. */

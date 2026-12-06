@@ -6,6 +6,7 @@ import { Pattern, reify } from "@strudel/core";
 import { createMixParam } from "./create-mix-param";
 import { nextAutoModName, nextAutoRenderName, registerAutoHidden } from "./pattern-registry";
 import { fieldsToBakeBefore, splitEffects } from "./effect-fields";
+import { DEFAULT_COLOR_KEY_TOLERANCE } from "./renderer-interface";
 
 const PatternProto = Pattern.prototype as any;
 
@@ -152,6 +153,22 @@ PatternProto.bright = PatternProto.brightness; // alias, like gray → grey
  */
 export const lumaToAlpha = createMixParam("lumaToAlpha");
 export const colorRamp = createMixParam("colorRamp");
+
+const _colorKey = createMixParam("colorKey");
+const _colorKeyTolerance = createMixParam("colorKeyTolerance");
+
+/**
+ * Makes a background color transparent and fades nearby shades smoothly.
+ *
+ * @param {string | Pattern} color background color, such as a CSS hex color
+ * @param {number | Pattern} [tolerance=0.35] how far to fade similar colors, from 0 to 1
+ * @returns {Pattern} pattern with the background keyed out
+ * @example
+ * $: s('clip.mp4').colorKey('#00ff00', 0.35)
+ */
+PatternProto.colorKey = function (color: unknown, tolerance: unknown = DEFAULT_COLOR_KEY_TOLERANCE) {
+  return _colorKeyTolerance(tolerance, _colorKey(color, this));
+};
 
 const _tintHue      = createMixParam("tintHue");
 const _tintStrength = createMixParam("tintStrength");

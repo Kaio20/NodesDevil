@@ -49,6 +49,11 @@ export function compilePixelRaster(raster: PixelRaster, sample = false) {
     } else switch (value.kind) {
       case "math": expression = math[value.operator](emit(value.a), emit(value.b)); break;
       case "clamp": expression = clamp(emit(value.value)); break;
+      case "round": {
+        const input = emit(value.value);
+        expression = `(isnan(${input}) || isinf(${input})) ? 0.0 : floor(${input}) + step(0.5, fract(${input}))`;
+        break;
+      }
       case "boolean": {
         const input = emit(value.value);
         expression = `(isnan(${input}) || ${input} == 0.0) ? 0.0 : 1.0`;

@@ -181,7 +181,7 @@ try {
   await page.getByRole("button", { name: "Open Output" }).click();
   const output = await open;
   await output.waitForLoadState();
-  assert.equal(await output.title(), "NodesDevil Output");
+  assert.equal(await output.title(), "NodesDevil Output - press F11 to make it fullscreen");
   const stage = output.locator("canvas");
   const testCard = await waitPixel(stage, rgba => rgba[0] > 210 && rgba[1] > 210);
   const graph = await page.locator(".nd-viewport").boundingBox();
@@ -709,13 +709,15 @@ try {
     return [...context.getImageData(3, 3, 1, 1).data];
   }, screenshot);
   assert.deepEqual(outside, [0, 0, 0, 255]);
-  await output.keyboard.press("f");
+  await output.keyboard.press("F11");
   await output.waitForFunction(() => document.fullscreenElement !== null);
   assert(await outputGrid.isVisible());
   await projectionGrid.click();
   assert.equal(await projectionGrid.getAttribute("aria-pressed"), "false");
   await previewGrid.waitFor({ state: "hidden" });
   await outputGrid.waitFor({ state: "hidden" });
+  await output.keyboard.press("F11");
+  await output.waitForFunction(() => document.fullscreenElement === null);
   await output.close();
   await projection.click();
 
@@ -744,10 +746,11 @@ try {
   const addVideo = videoControls.getByRole("button", { name: "Add video", exact: true });
   const removeVideo = videoControls.getByRole("button", { name: "Remove last video", exact: true });
   assert.equal(await removeVideo.count(), 0);
-  assert.equal(await playbackMode.getAttribute("data-value"), "clipEnd");
+  assert.equal(await playbackMode.count(), 0);
   await addVideo.click();
   await source.getByRole("combobox", { name: "Video 2" }).waitFor();
   await removeVideo.waitFor();
+  assert.equal(await playbackMode.getAttribute("data-value"), "clipEnd");
   assert.equal(await source.locator('[data-input="clip-2"]').getAttribute("data-type"), "text");
   const videoBody = source.locator(".nd-node-body");
   assert.deepEqual(await videoBody.evaluate(body => [...body.children].map(row => row.classList.contains("nd-video-controls")
@@ -760,12 +763,14 @@ try {
   const playback = await center(playbackMode);
   assert(plus.x < minus.x && minus.x < playback.x && Math.abs(plus.y - playback.y) < 2);
   await playbackMode.click();
-  assert.deepEqual(await source.getByRole("option").allTextContents(), ["Full", "Split", "Alternate"]);
-  await source.getByRole("option", { name: "Alternate", exact: true }).click();
+  assert.deepEqual(await source.getByRole("option").allTextContents(), ["Full Length", "Split Cycle", "1 per Cycle"]);
+  await source.getByRole("option", { name: "1 per Cycle", exact: true }).click();
   assert.equal(await playbackMode.getAttribute("data-value"), "clipPerCycle");
   await removeVideo.click();
   assert.equal(await source.getByRole("combobox", { name: "Video 2" }).count(), 0);
+  assert.equal(await playbackMode.count(), 0);
   await undo.click();
+  assert.equal(await playbackMode.getAttribute("data-value"), "clipPerCycle");
   await undo.click();
   await undo.click();
   assert.equal(await source.getByRole("combobox", { name: "Video 2" }).count(), 0);
@@ -1763,7 +1768,7 @@ try {
     return { x: point.x, y: point.y };
   });
   for (const [name, from, to, input, targetInput] of [
-    ["Range", converter.id, "mask-opacity", "signal", "value"],
+    ["Remap Range", converter.id, "mask-opacity", "signal", "value"],
     ["Hue Rotate", "mask-ramp", converter.id, "image", "image"],
   ]) {
     await drag(page, maskImage, convertedCable);

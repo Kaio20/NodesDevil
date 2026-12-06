@@ -2,6 +2,10 @@ node_modules
 videos
 images
 dist/
+dist-desktop/
+artifacts/
+src-tauri/target/
+src-tauri/gen/
 .DS_Store
 
 # Example-benchmark artifacts — machine/GPU-specific, captured locally.

@@ -13,6 +13,7 @@
  */
 
 import { resolveLocalTexture } from "./local-texture-folders";
+import { resolveManagedMedia } from "./desktop-media";
 
 export type ServerStatus = "unknown" | "checking" | "ok" | "error";
 
@@ -184,6 +185,7 @@ export async function probeHealth(url?: string): Promise<HealthResponse | null> 
 export function resolveUrl(pathOrUrl: string): string {
   if (!pathOrUrl) return pathOrUrl;
   if (pathOrUrl.startsWith("local-texture:")) return resolveLocalTexture(pathOrUrl);
+  if (pathOrUrl.startsWith("local-media:")) return resolveManagedMedia(pathOrUrl);
   // Bundled textures are served by the app, even when a media server is configured.
   if (pathOrUrl.startsWith("/textures/")) return pathOrUrl;
   // Has a scheme? (rfc3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":")

@@ -17,12 +17,11 @@ try {
         }
     }
 
-    $viteArgs = @()
-    if (-not $NoOpen) {
-        $viteArgs = @('--', '--open')
+    if ($NoOpen) {
+        & $npm.Source run build:preview
+    } else {
+        & $npm.Source start
     }
-
-    & $npm.Source run dev @viteArgs
     exit $LASTEXITCODE
 } finally {
     Pop-Location

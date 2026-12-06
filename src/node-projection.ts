@@ -123,7 +123,7 @@ export class NodeProjection {
     this.panel.setAttribute("aria-label", "Node preview and projection calibration");
     this.setWidth(this.width);
     const header = document.createElement("header");
-    this.previewTitle.textContent = "Projection";
+    this.previewTitle.textContent = "Preview";
     const grid = document.createElement("button");
     grid.type = "button";
     grid.className = "nd-button nd-projection-grid-button";
@@ -166,7 +166,7 @@ export class NodeProjection {
     this.previewStatus.className = "nd-preview-status nd-projection-preview-status";
     this.previewStatus.setAttribute("role", "status");
     this.previewGrid.hidden = true;
-    this.stage.append(this.preview, this.previewGrid, this.previewStatus);
+    this.stage.append(this.preview, this.previewGrid);
     for (const [index, name] of ["Top edge", "Right edge", "Bottom edge", "Left edge"].entries()) {
       const handle = this.addHandle("edge", name,
         event => this.dragEdge(event, index),
@@ -219,7 +219,7 @@ export class NodeProjection {
     header.append(this.previewTitle, controls, close);
     this.message.className = "nd-projection-status";
     this.message.setAttribute("role", "status");
-    this.panel.append(header, this.stage, this.message, resize);
+    this.panel.append(header, this.stage, this.previewStatus, this.message, resize);
     document.body.append(this.panel);
     new ResizeObserver(() => this.layout()).observe(this.stage);
     window.addEventListener("pagehide", () => this.popup?.close());
@@ -260,14 +260,14 @@ export class NodeProjection {
       return;
     }
     this.popup = output;
-    this.message.textContent = "Double-click the output or press F for fullscreen.";
+    this.message.textContent = "Press F11 or double-click the output to toggle fullscreen.";
     const doc = output.document;
-    doc.title = "NodesDevil Output";
+    doc.title = "NodesDevil Output - press F11 to make it fullscreen";
     doc.documentElement.lang = "en";
     doc.documentElement.style.cssText = "width:100%;height:100%;background:#000";
     doc.body.style.cssText = "margin:0;width:100%;height:100%;overflow:hidden;background:#000;cursor:none";
     const canvas = doc.createElement("canvas");
-    canvas.setAttribute("aria-label", "NodesDevil live output. Press F for fullscreen.");
+    canvas.setAttribute("aria-label", "NodesDevil live output. Press F11 to toggle fullscreen.");
     canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;transform-origin:0 0;display:block";
     const grid = createGrid(doc);
     grid.hidden = !this.gridEnabled;
@@ -276,10 +276,15 @@ export class NodeProjection {
     this.outputGrid = grid;
     const fullscreen = () => {
       const operation = doc.fullscreenElement ? doc.exitFullscreen() : doc.documentElement.requestFullscreen();
-      void operation.catch(() => { this.setExpanded(true); this.message.textContent = "Fullscreen was blocked by the browser."; });
+      void operation.catch(() => { this.setExpanded(true); this.message.textContent = "Could not toggle fullscreen."; });
     };
     doc.addEventListener("dblclick", fullscreen);
-    doc.addEventListener("keydown", event => { if (event.key.toLowerCase() === "f") fullscreen(); });
+    doc.addEventListener("keydown", event => {
+      const exitsFullscreen = event.key === "Escape" && doc.fullscreenElement;
+      if (event.key !== "F11" && event.key.toLowerCase() !== "f" && !exitsFullscreen) return;
+      event.preventDefault();
+      if (!event.repeat) fullscreen();
+    });
     output.addEventListener("resize", () => { this.layout(); this.changed(); });
     doc.addEventListener("visibilitychange", this.changed);
     doc.addEventListener("fullscreenchange", () => { this.layout(); this.changed(); });
@@ -308,7 +313,7 @@ export class NodeProjection {
       this.panel.style.setProperty("--nd-projection-aspect", String(aspect));
       this.layout();
     }
-    const title = node?.label ?? "Projection";
+    const title = node ? `Preview: ${node.label}` : "Preview";
     if (this.previewTitle.textContent !== title) this.previewTitle.textContent = title;
     if (!node?.type) {
       this.target = undefined;

@@ -1,11 +1,12 @@
 import { defaultGradient, maxGradientStops, rgbInterpolations, type Gradient } from "./gradient";
-import { whiteColor, type ColorValue } from "./color-value";
+import { isColorValue, whiteColor, type ColorValue } from "./color-value";
 import { colorPatternTokens } from "./node-color-pattern";
 import { blendModes, DEFAULT_COLOR_KEY_TOLERANCE, fitModes } from "./renderer-interface";
 import { CYCLES_PER_SECOND, MAX_FRAME_HISTORY } from "./config";
 
 export type ValueType = "visual" | "textLayer" | "number" | "text" | "boolean" | "color";
 export type Literal = string | number | boolean | ColorValue | readonly RampStop[];
+export type VariableValue = string | number | boolean | ColorValue;
 export const MIN_GRAPH_ZOOM = 0.12;
 export const MAX_LIST_INPUTS = 32;
 export const VIDEO_TEST_CARD = "nodesdevil:test-card";
@@ -189,13 +190,15 @@ export function roundNumber(value: unknown): number {
 }
 
 export const expressionOperations = [
-  { id: "add", label: "Add", right: 0, evaluate: (a: number, b: number) => a + b },
-  { id: "subtract", label: "Subtract", right: 0, evaluate: (a: number, b: number) => a - b },
-  { id: "multiply", label: "Multiply", right: 1, evaluate: (a: number, b: number) => a * b },
+  { id: "add", label: "Add", right: 0, evaluate: (a: number, b: number) => a + b, help: "Add A and B." },
+  { id: "subtract", label: "Subtract", right: 0, evaluate: (a: number, b: number) => a - b, help: "Subtract B from A." },
+  { id: "multiply", label: "Multiply", right: 1, evaluate: (a: number, b: number) => a * b, help: "Multiply A by B." },
   { id: "divide", label: "Divide", right: 1, evaluate: (a: number, b: number) => b === 0 ? 0 : a / b, help: "Divide A by B. A divisor of zero returns 0." },
   { id: "remainder", label: "Remainder", aliases: ["Modulo"], right: 1, evaluate: (a: number, b: number) => b === 0 ? 0 : a % b, help: "Return the remainder of A divided by B. A divisor of zero returns 0." },
-  { id: "min", label: "Minimum", aliases: ["Min"], right: 0, evaluate: Math.min },
-  { id: "max", label: "Maximum", aliases: ["Max"], right: 0, evaluate: Math.max },
+  { id: "min", label: "Minimum", aliases: ["Min"], right: 0, evaluate: Math.min,
+    help: "Return the smaller of A and B. Use a fixed B as an upper limit for A." },
+  { id: "max", label: "Maximum", aliases: ["Max"], right: 0, evaluate: Math.max,
+    help: "Return the larger of A and B. Use a fixed B as a lower limit for A." },
 ] satisfies readonly (NodeMode & { right: number; evaluate: (a: number, b: number) => number })[];
 
 export const fontAxes = [
@@ -358,7 +361,7 @@ export const catalog = {
   ] },
   expression: {
     label: "Expression", category: "Expressions", inputs: [], output: "number",
-    help: "Calculate with two floats. Enter fixed values or connect signals and variables.",
+    help: "Choose a Mode to calculate with two floats. Enter fixed values or connect signals and Float variables to A and B.",
     modes: expressionOperations.map(({ id, label, aliases, help, right }) => ({
       id, label, aliases, help, inputs: [number("a", "A", 0), number("b", "B", right)],
     })),
@@ -512,7 +515,7 @@ export const catalog = {
   },
   variable: {
     label: "Variable", aliases: ["Get Variable", "Set Variable"], category: "Variables", inputs: [], outputLabel: "Get Value",
-    help: "Use Set Variables to connect a value and Get Variables to read it. Each variable can have one connected setter.",
+    help: "Edit an unwired Set Value to change the variable's shared default. A connected Set Value takes priority. Use Get Variables to read the value.",
   },
   createVariable: {
     label: "Create Variable", category: "Variables", inputs: [],
@@ -548,7 +551,7 @@ export interface GraphNode {
 }
 
 export interface GraphEdge { from: string; to: string; input: string; output?: string; legacyTextInput?: true; legacyColorInput?: true }
-export interface Variable { id: string; name: string; type: ValueType }
+export interface Variable { id: string; name: string; type: ValueType; value?: VariableValue }
 export interface Graph {
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -590,6 +593,22 @@ export function modeFor(node: GraphNode): NodeMode | undefined {
 
 export function variableFor(graph: Graph, node: GraphNode): Variable | undefined {
   return graph.variables.find(variable => variable.id === node.data.variable);
+}
+
+const variableDefaults: Partial<Record<ValueType, VariableValue>> = { number: 0, text: "", boolean: false, color: whiteColor };
+
+export function variableValue(variable: Variable): VariableValue | undefined {
+  return variable.value ?? variableDefaults[variable.type];
+}
+
+export function isVariableValue(type: ValueType, value: unknown): value is VariableValue {
+  switch (type) {
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "text": return typeof value === "string";
+    case "boolean": return typeof value === "boolean";
+    case "color": return isColorValue(value);
+    default: return false;
+  }
 }
 
 export const cableInput = "in";
@@ -833,8 +852,10 @@ export function inputsFor(graph: Graph, node: GraphNode, includeInactive = false
     const modeInputs = includeInactive ? def.modes.flatMap(mode => mode.inputs ?? []) : modeFor(node)?.inputs ?? [];
     return [...def.inputs, ...modeInputs];
   }
-  const type = node.data.mode === "get" ? undefined : variableFor(graph, node)?.type;
-  return type ? [{ id: "value", label: "Set Value", type, ...(type === "visual" && { acceptsTextLayer: true }) }] : [];
+  const variable = node.data.mode === "get" ? undefined : variableFor(graph, node);
+  if (!variable) return [];
+  const { type } = variable;
+  return [{ id: "value", label: "Set Value", type, default: variableValue(variable), ...(type === "visual" && { acceptsTextLayer: true }) }];
 }
 
 export function isRenderable(type: ValueType | undefined) {

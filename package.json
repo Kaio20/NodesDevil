@@ -27,6 +27,7 @@
     "test:upload": "tsx test/upload-integration-test.ts --headless",
     "test:url-state": "tsx test/url-state-integration.test.ts --headless",
     "test:nodes": "tsx test/nodesdevil-browser-test.ts",
+    "test:projects": "tsx test/node-projects-browser-test.ts",
     "golden:capture": "tsx test/golden-render.ts capture --headless",
     "golden:compare": "tsx test/golden-render.ts compare --headless",
     "bench:examples:capture": "tsx test/example-bench.ts capture --headless",

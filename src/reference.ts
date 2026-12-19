@@ -2,18 +2,28 @@ import data from "virtual:reference-data";
 import { renderReferenceMarkdown } from "./reference-markdown";
 import { highlightJsToHtml, injectHighlightCss } from "./highlight-code";
 import { definition, nodeKinds, referenceNode, type NodeKind, type NodeMode } from "./node-graph";
+import { nodeReferenceDetails } from "./node-reference";
 import { attachNodeDrag } from "./node-sidebar-drag";
 
 export type RefEntry = (typeof data)[number]["entries"][number] & { node?: NodeKind };
 
+const entries = data.flatMap(category => category.entries);
+
+function findCodeReference(names?: readonly string[]) {
+  for (const name of names ?? []) {
+    const entry = entries.find(item => item.name === name) ?? entries.find(item => item.aliases.includes(name));
+    if (entry) return entry;
+  }
+}
+
 const nodeEntries = new Map<NodeKind, RefEntry>();
 for (const kind of nodeKinds) {
   const { label, help, reference, modes } = definition(kind);
-  if (help && !reference && !modes) {
-    nodeEntries.set(kind, { name: label, description: help, params: [], examples: [], aliases: [], isMethod: false, node: kind });
-  }
+  const details = nodeReferenceDetails[kind];
+  if (!details || findCodeReference(reference) || modes?.some(mode => findCodeReference(mode.reference))) continue;
+  const description = help ? `${help}\n\n${details}` : details;
+  nodeEntries.set(kind, { name: label, description, params: [], examples: [], aliases: [], isMethod: false, node: kind });
 }
-const entries = data.flatMap(category => category.entries);
 const categoryColors = {
   Sources: "#5ba8ff", Patterns: "#beeb71", Playback: "#f68f37", Image: "#25e2cd",
   Layout: "#ffe737", Text: "#a675fe", Signals: "#20b562", Media: "#ff82ce",
@@ -41,17 +51,13 @@ for (const source of data) {
   }
 }
 byCategory.get("Nodes")!.entries.push(...nodeEntries.values());
-for (const name of ["Playback", "Layout", "Signals"]) {
+for (const name of ["Playback", "Layout", "Signals", "Nodes"]) {
   byCategory.get(name)!.entries.sort((a, b) => a.name.localeCompare(b.name, "en"));
 }
 
 export function referenceForNode(kind: NodeKind, mode?: NodeMode) {
   const def = definition(kind);
-  let entry = nodeEntries.get(kind);
-  for (const name of mode?.reference ?? def.reference ?? []) {
-    entry = entries.find(item => item.name === name) ?? entries.find(item => item.aliases.includes(name));
-    if (entry) break;
-  }
+  const entry = findCodeReference(mode?.reference ?? def.reference) ?? nodeEntries.get(kind);
   const description = mode?.help ?? def.help ?? entry?.description.split(/\r?\n\s*\r?\n/, 1)[0];
   const summary = description?.replace(/`|\*\*/g, "").replace(/\s+/g, " ").trim();
   return { entry, summary };
@@ -84,7 +90,7 @@ export function setupReference(container: HTMLElement) {
   detail.setAttribute("aria-label", "Reference documentation");
   const empty = document.createElement("p");
   empty.className = "ref-empty";
-  empty.textContent = "No matching functions.";
+  empty.textContent = "No matching entries.";
   empty.setAttribute("role", "status");
   empty.hidden = true;
   detail.appendChild(empty);
@@ -160,7 +166,7 @@ export function setupReference(container: HTMLElement) {
       descEl.className = "ref-entry-desc";
       // Descriptions use a small markdown subset (paragraphs, bullet lists,
       // inline `code`). renderReferenceMarkdown escapes HTML and the input is
-      // our own build-time JSDoc, so assigning innerHTML is safe here.
+      // our own reference text, so assigning innerHTML is safe here.
       descEl.innerHTML = renderReferenceMarkdown(entry.description);
       entryEl.appendChild(descEl);
 
@@ -182,7 +188,10 @@ export function setupReference(container: HTMLElement) {
 
       section.appendChild(entryEl);
 
-      const query = [displayName, entry.name, cat.name, ...entry.aliases, entry.description].join(" ").toLowerCase();
+      const def = entry.node && definition(entry.node);
+      const nodeKeywords = def ? [def.category, ...(def.aliases ?? []),
+        ...(def.modes ?? []).flatMap(mode => [mode.label, ...(mode.aliases ?? [])])] : [];
+      const query = [displayName, entry.name, cat.name, ...entry.aliases, ...nodeKeywords, entry.description].join(" ").toLowerCase();
       return { entry, query, navLink, detailEntry: entryEl };
     });
     const group = { marker, navHead, toggle, navItems, section, detailHead, rows, expanded: true };

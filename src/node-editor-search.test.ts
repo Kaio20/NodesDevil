@@ -1,26 +1,24 @@
 import { page, userEvent } from "vitest/browser";
 import { expect, it } from "vitest";
-import { NodeEditor } from "./node-editor";
+import { NodeEditor, type GraphView } from "./node-editor";
 import { makeNode, type Graph } from "./node-graph";
-import { compileLiveGraph } from "./node-runtime";
+import { compileLiveGraph, readLiveGraph } from "./node-runtime";
 import { initRegistry } from "./pattern-registry";
 import { sidebarDrop } from "./node-sidebar-drag";
 import { setupReference } from "./reference";
 import "./nodesdevil.css";
 
-function mountEditor(initial: Graph) {
+function mountEditor(initial: Graph, view: GraphView = { x: 0, y: 0, zoom: 1, previews: [] }) {
   let graph = initial;
   const host = document.createElement("div");
   host.id = "node-editor";
   document.body.append(host);
   new NodeEditor(host, {
     graph,
-    view: { x: 0, y: 0, zoom: 1, previews: [] },
+    view,
     save: draft => { graph = draft; },
     run: () => null,
     setMotionFactor: () => false,
-    showCode: () => {},
-    exportCode: () => {},
     openReference: () => {},
     openOutput: () => {},
     bindProjectionToggle: () => {},
@@ -320,7 +318,40 @@ it("defaults a new Create Variable node to String", async () => {
   }
 });
 
-it("keeps the canvas insertion point and pushes cards to the right and below aside", async () => {
+it("keeps unwired Set Value fields in sync and restores the default after unplugging a setter", async () => {
+  const source = makeNode("constant", 40, 40, { mode: "boolean", value: false });
+  const wired = makeNode("variable", 290, 40, { mode: "set", variable: "enabled" });
+  const manual = makeNode("variable", 40, 190, { mode: "set", variable: "enabled" });
+  const combined = makeNode("variable", 290, 190, { variable: "enabled" });
+  const editor = mountEditor({
+    nodes: [source, wired, manual, combined],
+    edges: [{ from: source.id, to: wired.id, input: "value" }],
+    variables: [{ id: "enabled", name: "Enabled", type: "boolean" }],
+  });
+  const field = (id: string) => page.elementLocator(editor.host.querySelector(`[data-node-id="${id}"]`)!)
+    .getByRole("checkbox", { name: "Set Value" });
+  try {
+    await expect.element(field(wired.id)).not.toBeInTheDocument();
+    await field(manual.id).click();
+    await expect.element(field(combined.id)).toBeChecked();
+    expect(readLiveGraph(editor.graph)(combined.id)).toBe(false);
+
+    editor.host.querySelector(`[data-port="${wired.id}"][data-input="value"]`)!
+      .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    await expect.element(field(wired.id)).toBeChecked();
+    expect(readLiveGraph(editor.graph)(combined.id)).toBe(true);
+
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await undo.click();
+    await expect.element(field(wired.id)).not.toBeInTheDocument();
+    await undo.click();
+    await expect.element(field(combined.id)).not.toBeChecked();
+  } finally {
+    editor.host.remove();
+  }
+});
+
+it("places a new node in nearby free space and leaves existing cards in place", async () => {
   const below = makeNode("brightness", 109, 197);
   const right = makeNode("brightness", 256, 118);
   const distant = makeNode("testCard", 640, 420);
@@ -332,13 +363,18 @@ it("keeps the canvas insertion point and pushes cards to the right and below asi
     viewport.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: left + 105, clientY: top + 120 }));
     await page.getByRole("searchbox", { name: "Search nodes" }).fill("Brightness");
     await page.getByRole("button", { name: "Brightness", exact: true }).click();
-    const [movedBelow, movedRight, untouched, inserted] = editor.graph.nodes;
-    expect(inserted).toMatchObject({ x: 105, y: 120 });
-    expect(movedBelow.x).toBe(below.x);
-    expect(movedBelow.y).toBeGreaterThan(below.y);
-    expect(movedRight.y).toBe(right.y);
-    expect(movedRight.x).toBeGreaterThan(right.x);
-    expect(untouched).toBe(distant);
+    const inserted = editor.graph.nodes.at(-1)!;
+    expect(editor.graph.nodes.slice(0, -1)).toEqual(original.nodes);
+    const card = (id: string) => editor.host.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!;
+    const distance = Math.hypot(inserted.x - 105, inserted.y - 120);
+    expect(distance).toBeGreaterThan(0);
+    expect(distance).toBeLessThanOrEqual(card(inserted.id).offsetWidth + 24);
+    const rect = card(inserted.id).getBoundingClientRect();
+    for (const node of original.nodes) {
+      const other = card(node.id).getBoundingClientRect();
+      expect(Math.max(rect.left - other.right, other.left - rect.right, rect.top - other.bottom, other.top - rect.bottom))
+        .toBeGreaterThanOrEqual(23.9);
+    }
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     expect(editor.graph).toBe(original);
   } finally {
@@ -346,7 +382,28 @@ it("keeps the canvas insertion point and pushes cards to the right and below asi
   }
 });
 
-it("inserts near the clicked point on a cable and shifts the destination chain", async () => {
+it("puts the new node in front at the insertion point when nearby space is occupied", async () => {
+  const nodes = [22, 86, 150, 214].flatMap(y => [26, 210, 394].map(x => makeNode("brightness", x, y)));
+  const editor = mountEditor({ nodes, edges: [], variables: [] });
+  try {
+    const first = editor.host.querySelector(`[data-node-id="${nodes[0].id}"] .nd-node-title`)!;
+    await page.elementLocator(first).click();
+    await page.getByRole("button", { name: "Add Node" }).click();
+    await page.getByRole("searchbox", { name: "Search nodes" }).fill("Brightness");
+    await page.getByRole("button", { name: "Brightness", exact: true }).click();
+
+    expect(editor.graph.nodes.slice(0, -1)).toEqual(nodes);
+    const inserted = editor.graph.nodes.at(-1)!;
+    expect(inserted).toMatchObject({ x: 26, y: 22 });
+    const title = editor.host.querySelector(`[data-node-id="${inserted.id}"] .nd-node-title`)!;
+    const { left, top, width, height } = title.getBoundingClientRect();
+    expect(document.elementFromPoint(left + width / 2, top + height / 2)?.closest(".nd-node")).toBe(title.closest(".nd-node"));
+  } finally {
+    editor.host.remove();
+  }
+});
+
+it("inserts near the clicked point on a cable without moving the destination chain", async () => {
   const source = makeNode("testCard", 20, 110);
   const destination = makeNode("scale", 410, 110);
   const output = makeNode("output", 690, 110);
@@ -354,8 +411,8 @@ it("inserts near the clicked point on a cable and shifts the destination chain",
     { from: source.id, to: destination.id, input: "image" },
     { from: destination.id, to: output.id, input: "image" },
   ] };
-  const editor = mountEditor(original);
-  const viewport = editor.host.querySelector(".nd-viewport")!;
+  const view = { x: 75, y: 45, zoom: 0.75, previews: [] };
+  const editor = mountEditor(original, view);
   try {
     const wire = editor.host.querySelector<SVGPathElement>(".nd-wire-hit")!;
     const point = wire.getPointAtLength(wire.getTotalLength() * 0.85).matrixTransform(wire.getScreenCTM()!);
@@ -363,23 +420,30 @@ it("inserts near the clicked point on a cable and shifts the destination chain",
     await page.elementLocator(editor.host.querySelector(".nd-menu")!).getByRole("button", { name: "Add Node" }).click();
     await page.getByRole("searchbox", { name: "Search nodes" }).fill("Brightness");
     await page.getByRole("button", { name: "Brightness", exact: true }).click();
-    const [unchanged, movedDestination, movedOutput, inserted] = editor.graph.nodes;
-    expect(unchanged).toBe(source);
+    const inserted = editor.graph.nodes.at(-1)!;
+    expect(editor.graph.nodes.slice(0, -1)).toEqual(original.nodes);
     const card = editor.host.querySelector<HTMLElement>(`[data-node-id="${inserted.id}"]`)!;
-    expect(inserted.x + card.offsetWidth / 2).toBeCloseTo(point.x - viewport.getBoundingClientRect().left, 0);
-    const shift = movedDestination.x - destination.x;
-    expect(shift).toBeGreaterThan(0);
-    expect(movedOutput.x - output.x).toBeCloseTo(shift, 4);
+    const rect = card.getBoundingClientRect();
+    const socket = card.querySelector(".nd-port[data-input='image']")!.getBoundingClientRect();
+    expect(Math.hypot(rect.left + rect.width / 2 - point.x, socket.top + socket.height / 2 - point.y))
+      .toBeLessThanOrEqual(rect.width + 24 * view.zoom + 0.1);
+    const target = editor.host.querySelector(`[data-node-id="${destination.id}"]`)!.getBoundingClientRect();
+    expect(Math.max(rect.left - target.right, target.left - rect.right, rect.top - target.bottom, target.top - rect.bottom))
+      .toBeGreaterThanOrEqual(24 * view.zoom - 0.1);
     expect(editor.graph.edges).toEqual([
       original.edges[1], { from: source.id, to: inserted.id, input: "image" },
       { from: inserted.id, to: destination.id, input: "image" },
     ]);
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     expect(editor.graph).toBe(original);
+    await page.getByRole("button", { name: "Redo", exact: true }).click();
+    expect(editor.graph.nodes.at(-1)).toBe(inserted);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
 
     sidebarDrop({ kind: "brightness" }, point.x, point.y, true);
     const dropped = editor.graph.nodes.at(-1)!;
     expect(dropped.kind).toBe("brightness");
+    expect(editor.graph.nodes.slice(0, -1)).toEqual(original.nodes);
     expect(editor.graph.edges).toContainEqual({ from: source.id, to: dropped.id, input: "image" });
     expect(editor.graph.edges).toContainEqual({ from: dropped.id, to: destination.id, input: "image" });
   } finally {
@@ -434,10 +498,10 @@ it("creates a typed variable from an input drag and preserves an existing source
   const editor = mountEditor({ nodes: [opacity, text, image, output], edges: [original], variables: [] });
   const { host } = editor;
   try {
-    for (const [node, input, y, name, type] of [
-      [opacity, "value", 110, "Fade", "number"],
-      [text, "content", 245, "Caption", "text"],
-      [output, "image", 430, "Screen", "visual"],
+    for (const [node, input, x, y, name, type] of [
+      [opacity, "value", 250, 110, "Fade", "number"],
+      [text, "content", 120, 245, "Caption", "text"],
+      [output, "image", 250, 430, "Screen", "visual"],
     ] as const) {
       const port = host.querySelector<HTMLButtonElement>(`[data-port="${node.id}"][data-input="${input}"]`)!;
       const bounds = port.getBoundingClientRect();
@@ -445,7 +509,7 @@ it("creates a typed variable from an input drag and preserves an existing source
       port.dispatchEvent(new PointerEvent("pointerdown", {
         ...drag, clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2,
       }));
-      document.dispatchEvent(new PointerEvent("pointerup", { ...drag, clientX: 250, clientY: y }));
+      document.dispatchEvent(new PointerEvent("pointerup", { ...drag, clientX: x, clientY: y }));
       expect(host.querySelector<HTMLElement>(".nd-menu")?.hidden, name).toBe(false);
       await page.getByRole("group", { name: "Node categories" }).getByRole("button", { name: "Variables" }).click();
       await page.getByRole("button", { name: "Create Variable", exact: true }).click();

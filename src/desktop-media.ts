@@ -5,6 +5,7 @@ type DesktopCore = {
 
 const core = typeof window === "undefined" ? undefined
   : (window as Window & { __TAURI__?: { core: DesktopCore } }).__TAURI__?.core;
+export { core as desktopCore };
 const prefix = "local-media:";
 const mediaKey = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[a-z0-9]{1,6}$/;
 const chunkSize = 1024 * 1024;

@@ -1,4 +1,4 @@
-import { cableType, fontAxisFor, fontVariationFor, graphTempoRate, graphTimeUpdates, isCablePoint, isFontVariation, isRampStops, keepCompatibleEdges, makeNode, migrateColorRampOutputs, migrateOpacityNode, migrateTempo, MIN_GRAPH_ZOOM, nodeKinds, outputType, rampInterpolation, valueTypes, type Graph, type GraphNode, type Literal, type NodeKind } from "./node-graph";
+import { cableType, fontAxisFor, fontVariationFor, graphTempoRate, graphTimeUpdates, isCablePoint, isFontVariation, isRampStops, isVariableValue, keepCompatibleEdges, makeNode, migrateColorRampOutputs, migrateOpacityNode, migrateTempo, MIN_GRAPH_ZOOM, nodeKinds, outputType, rampInterpolation, valueTypes, type Graph, type GraphNode, type Literal, type NodeKind } from "./node-graph";
 import { defaultGradient, maxGradientStops, rgbInterpolations, type Gradient } from "./gradient";
 import { isColorValue, whiteColor } from "./color-value";
 import type { GraphView } from "./node-editor";
@@ -6,12 +6,38 @@ import type { FftConfig, UrlMediaEntry } from "./url-state";
 
 const key = "nodesdevil-session-v1";
 
-export interface NodeSession {
+interface NodeDocument {
   draft: Graph;
-  live?: Graph;
   view: GraphView;
+}
+
+export interface NodeProject extends NodeDocument {
+  id: string;
+  name: string;
+}
+
+type ProjectFile = NodeDocument & { format: "nodesdevil-project"; version: 1; media: UrlMediaEntry[] };
+
+export interface NodeSession {
+  projects: NodeProject[];
+  active: NodeProject;
+  output?: NodeProject;
+  live?: Graph;
   media: UrlMediaEntry[];
   fft?: FftConfig;
+}
+
+interface StoredSession extends NodeDocument {
+  live?: Graph;
+  media: UrlMediaEntry[];
+  fft?: FftConfig;
+  tabs?: {
+    id: string;
+    name: string;
+    index: number;
+    output?: string;
+    others: NodeProject[];
+  };
 }
 
 function validGraph(graph: Graph | undefined): graph is Graph {
@@ -27,7 +53,8 @@ function validGraph(graph: Graph | undefined): graph is Graph {
         (node.kind === "colorRamp" && key === "stops" && isRampStops(value)))) &&
     graph.edges.every(edge => edge && typeof edge.from === "string" && typeof edge.to === "string" && typeof edge.input === "string" &&
       (edge.output === undefined || typeof edge.output === "string")) &&
-    graph.variables.every(item => item && typeof item.id === "string" && typeof item.name === "string" && valueTypes.includes(item.type)));
+    graph.variables.every(item => item && typeof item.id === "string" && typeof item.name === "string" && valueTypes.includes(item.type) &&
+      (item.value === undefined || isVariableValue(item.type, item.value))));
 }
 
 const formerModes = new Map<string, [NodeKind, string]>([
@@ -213,34 +240,68 @@ function restoreGraph(graph?: Graph): Graph | undefined {
   return migrateTempo(keepCompatibleEdges(migrateColorRampOutputs(next)));
 }
 
+function restoreDocument(value: Partial<NodeDocument>): NodeDocument | undefined {
+  const draft = restoreGraph(value.draft);
+  if (!draft) return;
+  const view = value.view;
+  if (!view || !Number.isFinite(view.x) || !Number.isFinite(view.y) || !Number.isFinite(view.zoom)) {
+    return { draft, view: { x: 0, y: 0, zoom: 1, previews: [] } };
+  }
+  return {
+    draft,
+    view: {
+      x: view.x, y: view.y, zoom: Math.max(MIN_GRAPH_ZOOM, Math.min(2.5, view.zoom)),
+      previews: Array.isArray(view.previews) ? view.previews.filter(id => typeof id === "string") : [],
+    },
+  };
+}
+
+function restoreMedia(media: unknown): UrlMediaEntry[] {
+  return Array.isArray(media) ? media.filter(item => item && typeof item.id === "string" &&
+    typeof item.name === "string" && typeof item.url === "string") : [];
+}
+
+function graphContent(graph: Graph) {
+  return JSON.stringify([graphTempoRate(graph), graphTimeUpdates(graph),
+    graph.nodes.map(({ id, kind, data }) => [id, kind, data]), graph.edges, graph.variables]);
+}
+
 export function loadNodes(): NodeSession | undefined {
   try {
-    const session = JSON.parse(localStorage.getItem(key) ?? "null") as NodeSession | null;
-    if (!session) return;
-    const draft = restoreGraph(session.draft);
-    if (!draft) return;
-    session.draft = draft;
-    const live = restoreGraph(session.live);
-    const patch = (graph: Graph) => JSON.stringify([
-      graphTempoRate(graph),
-      graphTimeUpdates(graph),
-      graph.nodes.map(({ id, kind, data }) => [id, kind, data]),
-      graph.edges,
-      graph.variables,
-    ]);
-    session.live = live && patch(live) === patch(draft) ? draft : live;
-    if (!session.view || !Number.isFinite(session.view.x) || !Number.isFinite(session.view.y) || !Number.isFinite(session.view.zoom)) {
-      session.view = { x: 0, y: 0, zoom: 1, previews: [] };
-    }
-    session.view.zoom = Math.max(MIN_GRAPH_ZOOM, Math.min(2.5, session.view.zoom));
-    if (!Array.isArray(session.view.previews)) session.view.previews = [];
-    if (!Array.isArray(session.media)) session.media = [];
-    session.media = session.media.filter(item => item && typeof item.id === "string" && typeof item.name === "string" && typeof item.url === "string");
-    return session;
+    const stored = JSON.parse(localStorage.getItem(key) ?? "null") as StoredSession | null;
+    if (!stored) return;
+    const document = restoreDocument(stored);
+    if (!document) return;
+    const { tabs } = stored;
+    const active: NodeProject = { id: tabs?.id ?? "project-1", name: tabs?.name ?? "Project 1", ...document };
+    const projects = (tabs?.others ?? []).flatMap(project => {
+      const restored = restoreDocument(project);
+      return restored ? [{ id: project.id, name: project.name, ...restored }] : [];
+    });
+    projects.splice(tabs?.index ?? 0, 0, active);
+    const output = (tabs && projects.find(project => project.id === tabs.output)) ?? active;
+    let live = restoreGraph(stored.live);
+    if (live && graphContent(live) === graphContent(output.draft)) live = output.draft;
+    return { projects, active, output: live ? output : undefined, live, media: restoreMedia(stored.media), fft: stored.fft };
   } catch { return; }
 }
 
-export function saveNodes(session: NodeSession) {
-  try { localStorage.setItem(key, JSON.stringify(session)); }
+export function saveNodes({ projects, active, output, live, media, fft }: NodeSession) {
+  const { id, name, draft, view } = active;
+  const tabs = { id, name, index: projects.indexOf(active), output: output?.id, others: projects.filter(project => project !== active) };
+  try { localStorage.setItem(key, JSON.stringify({ draft, view, live, media, fft, tabs } satisfies StoredSession)); }
   catch { /* The current graph remains available in memory. */ }
+}
+
+export function serializeProject({ draft, view }: NodeProject, media: UrlMediaEntry[]) {
+  return JSON.stringify({ format: "nodesdevil-project", version: 1, draft, view, media } satisfies ProjectFile, null, 2);
+}
+
+export function parseProject(text: string): (NodeDocument & { media: UrlMediaEntry[] }) | undefined {
+  try {
+    const file = JSON.parse(text.replace(/^\uFEFF/, "")) as ProjectFile | null;
+    if (file?.format !== "nodesdevil-project" || file.version !== 1) return;
+    const document = restoreDocument(file);
+    if (document) return { ...document, media: restoreMedia(file.media) };
+  } catch { return; }
 }

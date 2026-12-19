@@ -6,8 +6,8 @@ import "./nodesdevil.css";
 
 it("edits RGBA with the wheel, hex field and alpha slider, and shares recent colors", async () => {
   const commits: (ColorValue | undefined)[] = [];
-  const first = colorField(undefined, "Text color", value => commits.push(value), { optional: true });
-  const second = colorField({ hex: "#ff695b", alpha: 1 }, "Source color", value => commits.push(value));
+  const { field: first } = colorField(undefined, "Text color", value => commits.push(value), { optional: true });
+  const { field: second } = colorField({ hex: "#ff695b", alpha: 1 }, "Source color", value => commits.push(value));
   document.body.append(first, second);
   const recentKey = "nodesdevil-recent-colors";
   const previous = localStorage.getItem(recentKey);

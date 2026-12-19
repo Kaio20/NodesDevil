@@ -227,5 +227,13 @@ export function colorField(initial: ColorValue | undefined, label: string, commi
     if (open) position();
   });
   refresh();
-  return field;
+  return {
+    field,
+    setColor(color: ColorValue) {
+      working = current = rgbOnly ? { hex: color.hex, alpha: 1 } : color;
+      isSet = true;
+      [hue, saturation, brightness] = rgbToHsv(rgbFromHex(working.hex));
+      refresh();
+    },
+  };
 }

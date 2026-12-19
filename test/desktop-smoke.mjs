@@ -191,13 +191,11 @@ async function checkLiveControls(page) {
   await waitValue("button", 0);
   await waitImage(0);
 
-  await page.getByRole("button", { name: "Export Code", exact: true }).click();
-  const code = await page.evaluate(() => localStorage.getItem("nodesdevil-desktop-code"));
-  assert.match(code, /nodeGraph\(/);
-  await page.evaluate(code => {
-    window.pdSetCode(code, true);
+  await page.evaluate(() => {
+    const { draft, media } = JSON.parse(localStorage.getItem("nodesdevil-session-v1"));
+    window.pdSetCode(`nodeGraph(${JSON.stringify(draft)}, ${JSON.stringify(media)})`, true);
     document.activeElement?.blur();
-  }, code);
+  });
   await waitImage(0);
   await page.keyboard.down("p");
   await waitImage(2);

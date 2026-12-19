@@ -1313,8 +1313,8 @@ describe("NodesDevil graph", () => {
     const previous = snapshotRegistry();
     const compiled = compileLiveGraph(graph);
     expect(compiled.screens[0].queryArc(0, 0)[0].value.alpha).toBeCloseTo(0.3);
-    expect(() => compileLiveGraph({ ...graph, edges: graph.edges.filter(edge => edge.to !== set.id) }))
-      .toThrow(/Connect an input to a Variable node/);
+    const disconnected = compileLiveGraph({ ...graph, edges: graph.edges.filter(edge => edge.to !== set.id) });
+    expect(disconnected.screens[0].queryArc(0, 0)[0].value.alpha).toBe(0);
     expect(snapshotRegistry()).toEqual(previous);
     expect(() => compileLiveGraph({ ...graph, edges: [] })).toThrow(/connection/);
     expect(snapshotRegistry()).toEqual(previous);

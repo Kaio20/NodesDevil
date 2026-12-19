@@ -3,8 +3,9 @@ import { examples } from "./examples";
 import { createExampleGraph } from "./node-examples";
 import { exportNodeCode } from "./node-code";
 import type { BakeSegment } from "./effect-fields";
-import { makeNode, starterGraph, VIDEO_TEST_CARD, type Graph } from "./node-graph";
+import { makeNode, starterGraph, VIDEO_TEST_CARD, withEdge, type Graph } from "./node-graph";
 import { compileLiveGraph, readLiveGraph } from "./node-runtime";
+import { parseProject, serializeProject } from "./node-session";
 import { collectScreens, initRegistry, resetRegistry } from "./pattern-registry";
 import { runTranspiled } from "./eval-sandbox";
 import { transpile } from "./transpiler";
@@ -18,6 +19,32 @@ function runExport(code: string) {
 }
 
 describe("PicoDevil node export", () => {
+  it("preserves a variable's shared default in projects and gives the connected setter priority in exports", () => {
+    const image = makeNode("screen", 0, 0, { pattern: "red" });
+    const position = makeNode("position", 0, 0);
+    const output = makeNode("output", 0, 0);
+    const getter = makeNode("variable", 0, 0, { mode: "get", variable: "amount" });
+    const setter = makeNode("variable", 0, 0, { mode: "set", variable: "amount" });
+    const constant = makeNode("constant", 0, 0, { mode: "number", value: 0 });
+    const draft: Graph = {
+      nodes: [image, position, output, getter, setter, constant],
+      edges: [
+        { from: image.id, to: position.id, input: "image" },
+        { from: getter.id, to: position.id, input: "x" },
+        { from: position.id, to: output.id, input: "image" },
+      ],
+      variables: [{ id: "amount", name: "Amount", type: "number", value: 0.25 }],
+    };
+    const view = { x: 0, y: 0, zoom: 1, previews: [] };
+    const restored = parseProject(serializeProject({ id: "test", name: "Test", draft, view }, []))!.draft;
+    const wired = withEdge(restored, { from: constant.id, to: setter.id, input: "value" })!;
+    for (const [graph, expected] of [[restored, 0.25], [wired, 0]] as const) {
+      expect(readLiveGraph(graph)(getter.id)).toBe(expected);
+      const code = exportNodeCode(graph, []);
+      expect(runExport(code)[0].queryArc(0, 0)[0].value.x).toBe(expected);
+    }
+  });
+
   it("rounds fixed and patterned values to integers in the graph and exported code", () => {
     const image = makeNode("screen", 0, 0, { pattern: "red" });
     const rounding = makeNode("rounding", 0, 0, { value: 1.6 });

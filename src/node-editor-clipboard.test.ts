@@ -15,8 +15,6 @@ function mountEditor(initial: Graph, openReference = () => {}) {
     save: draft => { graph = draft; },
     run: () => null,
     setMotionFactor: () => false,
-    showCode: () => {},
-    exportCode: () => {},
     openReference,
     openOutput: () => {},
     bindProjectionToggle: () => {},

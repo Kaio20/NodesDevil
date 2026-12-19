@@ -32,6 +32,15 @@ async function choose(card: Locator, picker: Locator, name: string) {
   await card.getByRole("option", { name, exact: true }).click();
 }
 
+function codeFromDraft(page: Page) {
+  return page.evaluate(async () => {
+    const moduleUrl = new URL("/src/node-code.ts", location.href).href;
+    const { exportNodeCode } = await import(moduleUrl) as typeof import("../src/node-code");
+    const { draft, media } = JSON.parse(localStorage.getItem("nodesdevil-session-v1")!);
+    return exportNodeCode(draft, media);
+  });
+}
+
 async function pixel(canvas: Locator, x = 0.03, y = 0.03) {
   return canvas.evaluate((node, point) => {
     const c = node as HTMLCanvasElement;
@@ -1099,14 +1108,24 @@ try {
   assert.equal(await variableTitle.textContent(), "Set Enabled");
   assert.equal(await setter.locator(".nd-port-row").innerText(), "Set Value");
   assert.equal(await setter.locator(".nd-port-out").count(), 0);
-  assert.equal(await setter.getByRole("checkbox").count(), 0);
+  const manualValue = setter.getByRole("checkbox", { name: "Set Value" });
+  const sharedValue = combinedVariable.getByRole("checkbox", { name: "Set Value" });
+  assert.equal(await manualValue.isChecked(), false);
+  await manualValue.press("Space");
+  assert.equal(await manualValue.isChecked(), true);
+  assert.equal(await sharedValue.isChecked(), true);
+  await undo.click();
+  assert.equal(await manualValue.isChecked(), false);
+  await manualValue.press("Space");
   await variableInput.press("Enter");
   await cableSearch.fill("Constant");
   await nodeResults.getByRole("button", { name: "Constant · Boolean", exact: true }).click();
   assert.equal(await variableInput.evaluate(port => port.closest(".nd-connected") !== null), true);
+  assert.equal(await manualValue.count(), 0);
   await variableInput.dispatchEvent("contextmenu");
   assert.equal(await variableTitle.textContent(), "Set Enabled");
   assert.equal(await variableInput.evaluate(port => port.closest(".nd-connected") !== null), false);
+  assert.equal(await manualValue.isChecked(), true);
   assert.equal(await axisTag.inputValue(), "TEST");
 
   const portColors = await page.locator(".nd-port").evaluateAll(ports => ports.flatMap(port => {
@@ -1351,17 +1370,20 @@ try {
   assert(insertedNode);
   assert.deepEqual(insertedDraft.edges, [beforeInsertion.edges[0], ...beforeInsertion.edges.slice(2),
     { from: "source", to: insertedNode.id, input: "image" }, { from: insertedNode.id, to: "target", input: "image" }]);
-  const [upstream, cableSourceNode, target, downstream, fork] = insertedDraft.nodes;
-  assert.deepEqual([upstream, cableSourceNode, fork], [beforeInsertion.nodes[0], beforeInsertion.nodes[1], beforeInsertion.nodes[4]]);
-  const shift = target.x - beforeInsertion.nodes[2].x;
-  assert(shift > 0);
-  assert.deepEqual(downstream, { ...beforeInsertion.nodes[3], x: beforeInsertion.nodes[3].x + shift });
-  assert.equal(target.y, beforeInsertion.nodes[2].y);
-  const insertedWidth = await hue.evaluate(card => (card as HTMLElement).offsetWidth);
-  assert(insertedNode.x >= cableSourceNode.x + sourceWidth + 23);
-  assert(target.x >= insertedNode.x + insertedWidth + 23);
+  assert.deepEqual(insertedDraft.nodes.slice(0, -1), beforeInsertion.nodes);
+  const insertedBounds = await hue.boundingBox();
+  assert(insertedBounds);
   const insertedInput = await center(hue.locator('.nd-port[data-input="image"]'));
-  assert(Math.abs(insertedInput.y - emptyDrop.y) < 1);
+  assert(Math.hypot(insertedBounds.x + insertedBounds.width / 2 - emptyDrop.x, insertedInput.y - emptyDrop.y) <=
+    insertedBounds.width + 24 * 0.75 + 1);
+  for (const id of ["source", "target"]) {
+    const bounds = await page.locator(`[data-node-id="${id}"]`).boundingBox();
+    assert(bounds);
+    assert(Math.max(
+      insertedBounds.x - bounds.x - bounds.width, bounds.x - insertedBounds.x - insertedBounds.width,
+      insertedBounds.y - bounds.y - bounds.height, bounds.y - insertedBounds.y - insertedBounds.height,
+    ) >= 24 * 0.75 - 1);
+  }
   await undo.click();
   assert.deepEqual(await savedDraft(), beforeInsertion);
   await page.getByRole("button", { name: "Redo", exact: true }).click();
@@ -1374,9 +1396,7 @@ try {
   const branchDraft = await savedDraft();
   const conversion = branchDraft.nodes.at(-1)!;
   assert.equal(conversion.data.mode, "imageToFloat");
-  assert.deepEqual(branchDraft.nodes.slice(0, -1).filter(node => node.id !== "target"),
-    beforeInsertion.nodes.filter(node => node.id !== "target"));
-  assert(branchDraft.nodes.find(node => node.id === "target")!.x >= beforeInsertion.nodes[2].x);
+  assert.deepEqual(branchDraft.nodes.slice(0, -1), beforeInsertion.nodes);
   assert.deepEqual(branchDraft.edges, [...beforeInsertion.edges, { from: "source", to: conversion.id, input: "image" }]);
 
   await page.evaluate(() => {
@@ -1875,8 +1895,8 @@ try {
   assert(await originalWire.evaluate(node => node.isConnected));
 
   const codeLines = page.locator("#editor-wrap .cm-line");
-  await page.getByRole("button", { name: "Export Code", exact: true }).click();
-  const code = (await codeLines.allTextContents()).join("\n");
+  const code = await codeFromDraft(page);
+  await page.evaluate(code => window.pdSetCode(code), code);
   assert.match(code, /\$: s\("export-blue"\)\s+\.x\(0\.55\)\s+\.y\(0\.45\)/);
   assert.match(code, /\$: text\('/);
   assert.doesNotMatch(code, /nodeGraph|brightness/);
@@ -1909,11 +1929,8 @@ try {
   }
   await page.getByRole("button", { name: "Nodes", exact: true }).click();
   await textContent.fill("Latest draft");
-  await page.getByRole("button", { name: "Code", exact: true }).click();
-  assert.equal((await codeLines.allTextContents()).join("\n"), code);
-  await page.getByRole("button", { name: "Nodes", exact: true }).click();
-  await page.getByRole("button", { name: "Export Code", exact: true }).click();
-  assert.match((await codeLines.allTextContents()).join("\n"), /Latest draft/);
+  assert.match(await codeFromDraft(page), /Latest draft/);
+  assert.equal(await codeLines.allTextContents().then(lines => lines.join("\n").trim()), code.trim());
 
   const spaceTv = examples.find(example => example.name === "space_tv")!;
   const examplePage = await browser.newPage({ viewport: { width: 1000, height: 700 } });
@@ -1926,10 +1943,9 @@ try {
     if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
     await examplePage.locator('button[data-tab="examples"]').click();
     await examplePage.getByRole("button", { name: "space_tv", exact: true }).click();
-    await examplePage.getByRole("button", { name: "Export Code", exact: true }).click();
-    const exported = (await examplePage.locator("#editor-wrap .cm-line").allTextContents()).join("\n");
+    const exported = await codeFromDraft(examplePage);
     assert.match(exported, /\$: s\("#222"\)[\s\S]*Hscan:[\s\S]*\.rows\(3\)\s+\.cols\(4\)\s+\.gridMod\(\)/);
-    await examplePage.keyboard.press("Control+Enter");
+    await examplePage.evaluate(code => window.pdSetCode(code, true), exported);
     await examplePage.setViewportSize({ width: 360, height: 240 });
     const frame = { cycle: 0.25, cps: 0.5, settleMs: 450 };
     const rendered = await renderAndSettle(examplePage, frame);
@@ -2029,10 +2045,7 @@ try {
     assert.equal(await end.inputValue(), "100");
     await end.fill("80");
     await waitPixel(thumbnail, matches(last), x, y);
-    await trimPage.getByRole("button", { name: "Export Code", exact: true }).click();
-    const exported = (await trimPage.locator("#editor-wrap .cm-line").allTextContents()).join("\n");
-    assert.match(exported, /\.begin\(0\.2\)\s+\.end\(0\.8\)/);
-    await trimPage.getByRole("button", { name: "Nodes", exact: true }).click();
+    assert.match(await codeFromDraft(trimPage), /\.begin\(0\.2\)\s+\.end\(0\.8\)/);
 
     const timeline = trim.getByRole("group", { name: "Video trim timeline" });
     const startHandle = timeline.getByRole("slider", { name: "Trim start" });

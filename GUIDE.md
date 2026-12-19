@@ -31,15 +31,21 @@ If **Run** reports a missing connection, such as “Image needs a connection,”
 
 With multiple Outputs, use **Layer order** to choose where each image sits. Layer 1 is in front, Layer 2 sits directly behind it, and the highest numbered layer is at the back.
 
+Press **Q** to line up selected nodes in a row. Press **L** in the graph to arrange nodes from left to right along their cables. With one node selected, **L** arranges its connected group. With several selected, it arranges the selection. With an empty selection, it arranges the whole graph. Undo reverses the layout in one step.
+
 Once an Output has an image source, **Run**, previews, and **Export Code** skip any other Output with no attached cables. An Output with a loose cable still requires an image.
 
 ## Variables in the node graph
 
-In **Add Node → Variables**, choose **Create Variable** to place a node on the graph. Enter a name, choose a type, and click **Create** or press **Enter** in the name field. The node switches to the new variable with a **Set Value** input and a **Get Value** output. The variable also appears at the top of **Variables** in the toolbar. Use **Set Variables** and **Get Variables** to add dedicated nodes elsewhere in the graph. Each variable can have one connected setter. For fixed numbers, strings, or booleans, use **Constant** under **Sources**.
+In **Add Node → Variables**, choose **Create Variable** to place a node on the graph. Enter a name, choose a type, and click **Create** or press **Enter** in the name field. The node switches to the new variable with a **Set Value** input and a **Get Value** output. The variable also appears at the top of **Variables** in the toolbar. Use **Set Variables** and **Get Variables** to add dedicated nodes elsewhere in the graph. Enter a Float, String, Boolean, or Color directly in an unwired **Set Value** field to change the variable's shared default. Each variable can have one connected setter, whose signal takes priority until it is disconnected.
 
 You can also drag from an input into empty space and choose **Variables → Create Variable**. The new node connects immediately through its typed output. If the input already has a cable, the node goes between that cable's source and the input. Confirm with **Create** to register the variable and keep those connections.
 
 Under **Expressions** in **Add Node**, choose **Add**, **Subtract**, **Multiply**, **Divide**, **Remainder**, **Minimum**, or **Maximum** to calculate with two floats. You can switch operations later in the node's **Mode** dropdown. Enter values directly or connect signals or Float variables to **A** and **B**. Division and remainder return `0` when **B** is `0`. For image layers, search for **Add** or **Multiply** and select the corresponding **Blend** result.
+
+**Minimum** returns the smaller of **A** and **B**. A fixed **B** sets an upper limit for **A**. **Maximum** returns the larger value, so a fixed **B** sets a lower limit. For example, connect a **Number Pattern** of `0.2 0.8` to **A** and set **B** to `0.6`. Minimum yields `0.2 0.6`, and Maximum yields `0.6 0.8`. With a pixel field, the node compares values at each pixel.
+
+Open **Reference → Nodes** for wiring examples for nodes such as Expression, Conversion, and Float Memory. Search for a mode such as **Maximum** to find its node entry.
 
 ## Type conversion and pixel values
 

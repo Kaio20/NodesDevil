@@ -25,8 +25,6 @@ it("shows Solid-style Color inputs with swatches and resizes a Color Pattern", a
       save: draft => { graph = draft; },
       run: () => null,
       setMotionFactor: () => false,
-      showCode: () => {},
-      exportCode: () => {},
       openReference: () => {},
       openOutput: () => {},
       bindProjectionToggle: () => {},

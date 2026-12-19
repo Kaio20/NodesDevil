@@ -3,7 +3,7 @@ import { clampUnit, colorCss, colorFromCss, isColorValue } from "./color-value";
 import { EFFECT_FIELDS, fieldsToBakeBefore } from "./effect-fields";
 import {
   acceptsPixelField, expressionOperations, fftBands, inputsFor, isFontVariation, isPixelOutput, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputNodesInLayerOrder, outputType, patternEffectFor,
-  pitchClasses, playbackCycles, rampInterpolation, rampStops, roundNumber, sequenceCyclesId, signalGraph, testCardStrips, VIDEO_TEST_CARD,
+  pitchClasses, playbackCycles, rampInterpolation, rampStops, roundNumber, sequenceCyclesId, signalGraph, testCardStrips, variableFor, variableValue, VIDEO_TEST_CARD,
   type Band, type Graph, type GraphEdge, type GraphNode, type Literal,
 } from "./node-graph";
 import type { MediaEntry } from "./media-registry";
@@ -304,9 +304,12 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
       case "tempo": return value();
       case "createVariable": return input("value");
       case "variable": {
+        const variable = variableFor(graph, node);
+        if (!variable) return;
         const setter = setters.get(node.data.variable);
-        if (!setter || !graph.variables.some(item => item.id === node.data.variable)) return;
-        return setter.id === node.id ? value() : read(setter.id, output);
+        if (setter) return setter.id === node.id ? value() : read(setter.id, output);
+        const fallback = variableValue(variable);
+        return fallback === undefined ? undefined : literal(fallback);
       }
       case "waveform": return expression(mode ?? "sine");
       case "pointer": return expression(output === "y" ? "mouseY" : "mouseX");

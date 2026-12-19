@@ -21,7 +21,7 @@ import { WebGLRenderer } from "./webgl-renderer";
 import { createVideoPoolManager } from "./video-pool-manager";
 import { hashStr, withLayoutCounter } from "./layout-counter";
 import { collectScreens, getNamedScreenIndices, nextAutoRenderName, registerAutoHidden, resetRegistry, restoreRegistry, snapshotRegistry } from "./pattern-registry";
-import { acceptsPixelField, expressionInputType, expressionOperations, fftBands, graphTempoRate, graphTimeUpdates, inputsFor, isFontVariation, isPixelOutput, isRenderable, isVariableSetter, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputType, patternEffectFor, pitchClasses, playbackCycles, previewType, rampInterpolation, rampStops, roundNumber, sequenceCyclesId, signalGraph, testCardStrips, variableFor, VIDEO_TEST_CARD, type Band, type Graph, type GraphEdge, type GraphNode, type Literal } from "./node-graph";
+import { acceptsPixelField, expressionInputType, expressionOperations, fftBands, graphTempoRate, graphTimeUpdates, inputsFor, isFontVariation, isPixelOutput, isRenderable, isVariableSetter, listInputCount, listInputId, modeFor, outputNodesForEvaluation, outputType, patternEffectFor, pitchClasses, playbackCycles, previewType, rampInterpolation, rampStops, roundNumber, sequenceCyclesId, signalGraph, testCardStrips, variableFor, variableValue, VIDEO_TEST_CARD, type Band, type Graph, type GraphEdge, type GraphNode, type Literal } from "./node-graph";
 import { gradientSampler, type Gradient } from "./gradient";
 import { renderBeforeEffect } from "./effects-controls";
 import { clampUnit, colorCss, colorFromCss, colorHex, isColorValue, rgbFromHex, rgbHex, whiteColor, type ColorValue } from "./color-value";
@@ -268,7 +268,8 @@ function buildValues(
         if (node.kind === "colorRamp" && socket.id === "factor" && !useFactor) return [];
         if (node.kind === "colorRamp" && socket.id === "image" && (output === rampPreview || useFactor)) return [];
         if (node.kind === "variable" && !source) return [];
-        let value = source ? read(source.from, source.output) : node.data[socket.id] ?? socket.default;
+        const literal = node.kind === "variable" ? socket.default : node.data[socket.id] ?? socket.default;
+        let value = source ? read(source.from, source.output) : literal;
         if (source && (socket.type === "visual" || source.legacyTextInput) && outputType(graph, nodes.get(source.from)!, source.output) === "color") {
           value = solidImage(value!);
         }
@@ -276,7 +277,7 @@ function buildValues(
           if (value instanceof PixelField) {
             if (!acceptsPixelField(node, socket.id)) {
               if (!source || socket.type !== "number") throw new NodeInputError(`${socket.label} needs one value for the whole frame.`, node.id, socket.id);
-              const initial = Number(node.data[socket.id] ?? socket.default ?? 0);
+              const initial = Number(literal ?? 0);
               value = sampleField(value, source).withValue((item: number | undefined) => item ?? initial);
             } else {
               if (socket.unitInterval) value = value.map(item => ({ kind: "clamp", value: item }));
@@ -654,14 +655,17 @@ function buildNode(
       return input.tag === "" ? image : call(image, "fontAxis", input.tag, input.value);
     }
     case "variable": {
-      if (!variableFor(graph, node)) throw new Error("Choose a variable.");
+      const variable = variableFor(graph, node);
+      if (!variable) throw new Error("Choose a variable.");
       const setter = setters.get(node.data.variable);
       if (input.value !== undefined) {
         if (setter !== node) throw new Error("Use one Set node per variable.");
         return input.value;
       }
-      if (!setter) throw new Error("Connect an input to a Variable node for this variable.");
-      return read(setter.id);
+      if (setter) return read(setter.id);
+      const value = variableValue(variable);
+      if (value !== undefined) return value;
+      throw new Error("Connect an input to a Variable node for this variable.");
     }
     case "output": return image;
     case "createVariable": {

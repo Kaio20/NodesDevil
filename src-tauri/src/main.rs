@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod media;
+mod project;
 #[cfg(windows)]
 mod output;
 
@@ -9,6 +10,7 @@ use tauri::{Manager, WebviewWindowBuilder};
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let root = std::env::var_os("NODESDEVIL_DATA_DIR")
                 .map(PathBuf::from)
@@ -50,6 +52,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            project::save_project,
+            project::open_project,
             media::media_library,
             media::begin_media_import,
             media::write_media_chunk,

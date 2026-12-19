@@ -18,10 +18,11 @@ There's also an optional server, which will let you do things like transcode vid
 
 ## If you want to run it locally
 
-You can do this by cloning this repository (or downloading it), and then running:
-`npm install`, then `npm run start` in the main folder
+On Windows, run `.\start-dev.ps1` from the repository folder and choose **1** to build and launch the desktop app or **2** to open the web preview. The web preview is the default and reloads automatically when you save frontend changes.
 
-Then opening [http://localhost:5173/](http://localhost:5173/) in your browser.
+Use `.\start-dev.ps1 -Mode Desktop` or `.\start-dev.ps1 -Mode Web` to skip the prompt. Add `-NoOpen` to build the desktop app without launching it or to start the web server without opening a browser. `-NoOpen` by itself builds the desktop app.
+
+You can also run `npm ci` followed by `npm run dev -- --open` to open the web preview directly.
 
 ## Project status
 

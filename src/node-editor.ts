@@ -1,7 +1,7 @@
 import {
-  cableInput, cableType, definition, expressionInputType, fftBands, fontAxes, fontAxisFor, graphTempoRate, graphTimeUpdates, hasConnectedInput, inputType, inputsFor, insertNodeOnEdge, isCablePoint, isPixelOutput, isRenderable, isVariableSetter, keepCompatibleEdges, listInputCount, listInputId, makeNode, MAX_LIST_INPUTS, migrateTempo, MIN_GRAPH_ZOOM, modeFor, nodeKinds, outputsFor, outputType,
-  outputNodesInLayerOrder, previewType, pruneRoutingNodes, rampInterpolation, rampStops, sequenceCyclesId, valueTypes, variableFor, VIDEO_TEST_CARD, withConvertedEdge, withEdge, type Graph, type GraphEdge, type GraphNode,
-  type Literal, type NodeDrop, type NodeMode, type ValueType,
+  cableInput, cableType, definition, expressionInputType, fftBands, fontAxes, fontAxisFor, graphTempoRate, graphTimeUpdates, hasConnectedInput, inputType, inputsFor, insertNodeOnEdge, isCablePoint, isPixelOutput, isRenderable, isVariableSetter, isVariableValue, keepCompatibleEdges, listInputCount, listInputId, makeNode, MAX_LIST_INPUTS, migrateTempo, MIN_GRAPH_ZOOM, modeFor, nodeKinds, outputsFor, outputType,
+  outputNodesInLayerOrder, previewType, pruneRoutingNodes, rampInterpolation, rampStops, sequenceCyclesId, valueTypes, variableFor, variableValue, VIDEO_TEST_CARD, withConvertedEdge, withEdge, type Graph, type GraphEdge, type GraphNode,
+  type Literal, type NodeDrop, type NodeMode, type ValueType, type VariableValue,
 } from "./node-graph";
 import { NodeInputError, type PreviewTarget, type TrimFramePreview } from "./node-runtime";
 import { setSidebarDropReceiver, type SidebarDropOptions } from "./node-sidebar-drag";
@@ -22,17 +22,23 @@ import { colorPatternTokens } from "./node-color-pattern";
 import { rgbInterpolations } from "./gradient";
 import { nodeChoiceField, type SelectChoice } from "./node-choice-field";
 import { phosphorIcon } from "./icons";
+import { layoutNodes, type LayoutCard } from "./node-layout";
+import type { NodeProject } from "./node-session";
 
 export interface GraphView { x: number; y: number; zoom: number; previews: string[] }
 interface Options {
   graph: Graph;
   view: GraphView;
   save(graph: Graph, view: GraphView): void;
-  run(graph: Graph, restart: boolean): Error | null;
+  run(graph: Graph, restart: boolean, view: GraphView): Error | null;
   setMotionFactor(node: string, input: string, value: number): boolean;
-  confirmNumber?(node: string, input: string, value: number): void;
-  showCode(): void;
-  exportCode(graph: Graph): void;
+  confirmNumber?(node: string, input: string, value: number, variableId?: string): void;
+  projects?: {
+    select(project: NodeProject): void;
+    create(): void;
+    save(): void;
+    load(): void;
+  };
   openReference(entry: RefEntry): void;
   openOutput(): void;
   bindProjectionToggle(button: HTMLButtonElement): void;
@@ -41,7 +47,7 @@ interface Point { x: number; y: number }
 interface Port { node: string; input?: string; output?: string }
 interface PendingCable { fixedPorts: Port[]; detached: GraphEdge[] }
 interface Insertion { edge: GraphEdge; spliced: boolean; input?: string; output?: string; atPort?: boolean; padded?: boolean }
-interface NodePlacement { node: string; edge?: GraphEdge; point?: Point }
+interface NodePlacement { node: string; point?: Point }
 interface NodeBounds { left: number; top: number; right: number; bottom: number }
 interface NodeAttachment { graph: Graph; edge?: GraphEdge }
 type AttachNode = (graph: Graph, node: GraphNode) => NodeAttachment | undefined;
@@ -295,7 +301,8 @@ export class NodeEditor {
   private graph: Graph;
   // Layout edits share the same preview and Run state as the graph they reposition.
   private layoutSources = new WeakMap<Graph, Graph>();
-  readonly view: GraphView;
+  private view: GraphView;
+  private histories = new WeakMap<GraphView, { past: Graph[]; future: Graph[] }>();
   private past: Graph[] = [];
   private future: Graph[] = [];
   private selected = new Set<string>();
@@ -313,9 +320,12 @@ export class NodeEditor {
   private dismissMenu?: () => void;
   private variables = element("div", "nd-variables");
   private variablesButton = button("Variables", () => this.setVariablesOpen(this.variables.hidden));
+  private variableFields = new Map<string, (value: VariableValue) => void>();
   private ghost = element("div", "nd-drop-ghost");
   private insertHint = button("", () => this.commitInsertion(), "nd-button nd-insert-hint");
   private status = element("span", "nd-status");
+  private projectTabs = element("div", "nd-project-tabs");
+  private projectFileError = element("div", "nd-project-file-error");
   private inputError?: NodeInputError;
   private inputErrorOverlay?: HTMLElement;
   private undoButton: HTMLButtonElement;
@@ -336,6 +346,7 @@ export class NodeEditor {
   private movingGraph = false;
   private insertion?: Insertion & { point: Point };
   private applied?: Graph;
+  private appliedView?: GraphView;
   private mediaSignature = "";
   private dismissTooltip: () => void;
 
@@ -356,29 +367,63 @@ export class NodeEditor {
     variablesControl.append(this.variablesButton, this.variables);
     this.status.id = "nd-run-status";
     this.status.setAttribute("role", "status");
+    this.projectFileError.hidden = true;
+    this.projectFileError.setAttribute("role", "alert");
     const top = element("div", "nd-toolbar");
-    const brand = element("strong", "nd-brand", "NodesDevil");
-    const add = button("Add Node", () => this.openMenu({ x: 26, y: 22 }));
-    add.prepend(phosphorIcon("plus"), " ");
+    const projects = options.projects;
+    const brand = projects
+      ? this.projectMenu("NodesDevil", "", [["Save Project", projects.save], ["Load Project", projects.load]])
+      : element("strong", "nd-brand", "NodesDevil");
+    brand.classList.add("nd-brand");
+    const add = iconButton("plus", "Add Node", () => this.openMenu({ x: 26, y: 22 }));
+    add.append(" ", element("span", "nd-wide-label", "Add "), "Node");
+    add.dataset.tooltip = "Add Node";
     this.undoButton = iconButton("arrow-u-up-left", "Undo", () => this.undo());
     this.undoButton.dataset.tooltip = "Undo";
     this.redoButton = iconButton("arrow-u-up-right", "Redo", () => this.redo());
     this.redoButton.dataset.tooltip = "Redo";
-    const projection = element("button", "nd-button", "Projection");
+    const projection = element("button", "nd-button");
     projection.type = "button";
-    projection.prepend(phosphorIcon("projector-screen"), " ");
+    projection.setAttribute("aria-label", "Projection");
+    projection.append(phosphorIcon("projector-screen"), " ", element("span", "nd-wide-label", "Projection"));
+    projection.dataset.tooltip = "Projection";
     options.bindProjectionToggle(projection);
-    const output = button("Open Output", options.openOutput);
-    output.prepend(phosphorIcon("paper-plane-tilt"), " ");
+    const output = iconButton("paper-plane-tilt", "Open Output", options.openOutput);
+    output.append(" ", element("span", "nd-wide-label", "Open Output"));
+    output.dataset.tooltip = "Open Output";
     const editing = element("div", "nd-edit-controls");
-    editing.append(brand, add, variablesControl, this.undoButton, this.redoButton);
+    editing.append(brand, add, variablesControl);
+    const projectControls = element("div", "nd-project-controls");
+    this.projectTabs.setAttribute("role", "tablist");
+    this.projectTabs.setAttribute("aria-label", "Projects");
+    this.projectTabs.addEventListener("wheel", event => {
+      if (this.projectTabs.scrollWidth <= this.projectTabs.clientWidth) return;
+      event.preventDefault();
+      const step = event.deltaMode === 1 ? 24 : event.deltaMode === 2 ? this.projectTabs.clientWidth : 1;
+      this.projectTabs.scrollLeft += (event.deltaX || event.deltaY) * step;
+    }, { passive: false });
+    projectControls.append(this.projectTabs);
+    if (projects) {
+      this.viewport.id = "nd-project-panel";
+      this.viewport.setAttribute("role", "tabpanel");
+      projectControls.append(this.projectMenu("Add Project", "plus", [["New Project", projects.create], ["Load Project", projects.load]]));
+      projectControls.addEventListener("keydown", event => {
+        const tabs = Array.from(this.projectTabs.querySelectorAll<HTMLButtonElement>("[role=tab]"));
+        const index = tabs.findIndex(tab => tab === event.target);
+        const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+        if (index < 0 || (!offset && event.key !== "Home" && event.key !== "End")) return;
+        event.preventDefault();
+        const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + offset + tabs.length) % tabs.length;
+        tabs[next].click();
+      });
+    }
     const playback = element("div", "nd-playback-controls");
     playback.append(this.status, this.makeRunButton(), projection, output);
-    top.append(editing, playback);
+    top.append(editing, projectControls, playback, this.projectFileError);
     const navigation = element("div", "nd-navigation");
     navigation.append(iconButton("minus", "Zoom out", () => this.centerZoom(1 / 1.2)), this.zoomLabel,
-      iconButton("plus", "Zoom in", () => this.centerZoom(1.2)), button("Frame All", () => this.fit()),
-      button("Code", options.showCode), button("Export Code", () => options.exportCode(this.graph)));
+      iconButton("plus", "Zoom in", () => this.centerZoom(1.2)), iconButton("frame-corners", "Frame All", () => this.fit()),
+      this.undoButton, this.redoButton);
     this.viewport.append(this.wires, this.world, this.selectionBox, this.ghost, this.insertHint, navigation, this.menu);
     host.append(top, this.viewport);
     this.dismissTooltip = setupNodeTooltip(host);
@@ -418,6 +463,97 @@ export class NodeEditor {
     }).observe(this.viewport);
     setSidebarDropReceiver((drop, x, y, commit, options) => this.receive(drop, x, y, commit, options));
     onVideoMetadata(() => this.updateVideoRows());
+    this.render();
+  }
+
+  private projectMenu(label: string, icon: string, actions: [string, () => void][]) {
+    const menu = element("details", "nd-project-menu");
+    const toggle = element("summary", "nd-button", icon ? "" : label);
+    if (icon) {
+      toggle.append(phosphorIcon(icon));
+      toggle.setAttribute("aria-label", label);
+    } else toggle.append(" ", phosphorIcon("caret-down"));
+    const items = element("div", "nd-project-menu-items");
+    for (const [name, action] of actions) {
+      items.append(button(name, () => {
+        menu.open = false;
+        toggle.focus();
+        action();
+      }, "nd-menu-item"));
+    }
+    menu.append(toggle, items);
+    document.addEventListener("click", event => {
+      if (menu.open && !menu.contains(event.target as Node)) menu.open = false;
+    }, { capture: true });
+    menu.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !menu.open) return;
+      menu.open = false;
+      toggle.focus();
+      event.stopPropagation();
+    });
+    return menu;
+  }
+
+  showProjectFileError(message: string) {
+    this.projectFileError.hidden = false;
+    this.projectFileError.textContent = message;
+  }
+
+  clearProjectFileError() {
+    this.projectFileError.hidden = true;
+    this.projectFileError.textContent = "";
+  }
+
+  showProjectTabs(projects: NodeProject[], active: NodeProject, output?: NodeProject, focus = false) {
+    const select = this.options.projects?.select;
+    if (!select) return;
+    focus ||= this.projectTabs.contains(document.activeElement);
+    const tabs = projects.map((project, index) => {
+      const tab = button(project.name, () => select(project), "nd-button nd-project-tab");
+      tab.id = `nd-project-tab-${index}`;
+      tab.title = project.name;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-controls", this.viewport.id);
+      tab.setAttribute("aria-selected", String(project === active));
+      tab.tabIndex = project === active ? 0 : -1;
+      if (project === output) {
+        tab.prepend(phosphorIcon("monitor-play"), " ");
+        tab.setAttribute("aria-label", `${project.name} (in output)`);
+        tab.title = `${project.name} (in output)`;
+        tab.classList.add("in-output");
+      }
+      return tab;
+    });
+    this.projectTabs.replaceChildren(...tabs);
+    const selected = tabs[projects.indexOf(active)];
+    this.viewport.setAttribute("aria-labelledby", selected.id);
+    if (focus) selected.focus({ preventScroll: true });
+    selected.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  showProject({ draft, view }: NodeProject) {
+    if (view === this.view) return;
+    if (this.viewport.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    this.cancelDrag?.();
+    this.closeMenu();
+    this.setVariablesOpen(false);
+    this.receive(null, 0, 0, false);
+    this.clearInputError();
+    this.selected.clear();
+    this.lastSelectedNodeId = undefined;
+    this.selectedEdge = undefined;
+    this.nodeZIndices.clear();
+    this.lastNodeZIndex = 0;
+    this.previews = [];
+    this.mediaPreview = undefined;
+    this.histories.set(this.view, { past: this.past, future: this.future });
+    const history = this.histories.get(view);
+    this.past = history?.past ?? [];
+    this.future = history?.future ?? [];
+    this.graph = draft;
+    this.view = view;
+    this.status.textContent = this.hasPendingChanges ? "Changes ready to run" : "Running";
+    this.status.classList.remove("error");
     this.render();
   }
 
@@ -494,20 +630,23 @@ export class NodeEditor {
 
   refresh() { this.render(); }
 
-  loadExample(graph: Graph) {
+  loadExample(graph: Graph, run = true) {
     graph = migrateTempo(graph);
     this.closeMenu();
     this.setVariablesOpen(false);
     this.selectNodes();
     this.change(graph);
     this.fit();
-    this.run(graph, true);
+    if (run) this.run(graph, true);
   }
 
-  run(graph = this.graph, restart = false) {
-    const error = this.options.run(graph, restart);
-    if (!error) this.applied = graph;
-    this.status.textContent = error?.message ?? "Running";
+  run(graph = this.graph, restart = false, view = this.view) {
+    const error = this.options.run(graph, restart, view);
+    if (!error) {
+      this.applied = graph;
+      this.appliedView = view;
+    }
+    this.status.textContent = error?.message ?? (view === this.view ? "Running" : "Changes ready to run");
     this.status.classList.toggle("error", Boolean(error));
     this.clearInputError();
     if (error instanceof NodeInputError) {
@@ -576,8 +715,8 @@ export class NodeEditor {
   }
 
   private makeRunButton() {
-    const run = button("Run", () => this.run(), "nd-button nd-run");
-    run.prepend(phosphorIcon("play"), " ");
+    const run = iconButton("play", "Run", () => this.run(), "nd-button nd-run");
+    run.append(" ", element("span", "nd-wide-label", "Run"));
     run.dataset.tooltip = "Run graph\nCtrl/Cmd+Enter";
     return run;
   }
@@ -615,7 +754,7 @@ export class NodeEditor {
   }
 
   private get hasPendingChanges() {
-    if (!this.applied) return true;
+    if (!this.applied || this.appliedView !== this.view) return true;
     const applied = this.contentGraph(this.applied);
     const draft = this.contentGraph(this.graph);
     return applied.nodes !== draft.nodes || applied.edges !== draft.edges || applied.variables !== draft.variables ||
@@ -704,6 +843,7 @@ export class NodeEditor {
     this.previews = [];
     this.world.replaceChildren();
     this.cards.clear();
+    this.variableFields.clear();
     this.sourcePickers.clear();
     this.videoRows.clear();
     this.timeRateFields.clear();
@@ -732,7 +872,8 @@ export class NodeEditor {
   private renderNode(node: GraphNode, previous?: PreviewTarget) {
     const def = definition(node.kind);
     const variableSetter = node.kind === "variable" && (node.data.mode === "set" || isVariableSetter(this.graph, node));
-    const variableName = node.kind === "variable" ? variableFor(this.graph, node)?.name : undefined;
+    const variable = node.kind === "variable" ? variableFor(this.graph, node) : undefined;
+    const variableName = variable?.name;
     const label = node.kind === "variable" ? `${variableSetter ? "Set" : "Get"} ${variableName ?? "Variable"}` : def.label;
     const card = element("article", "nd-node");
     card.dataset.nodeId = node.id;
@@ -946,9 +1087,9 @@ export class NodeEditor {
       if (video) {
         if (!connected) this.renderVideoRow(node, socket.id, socket.label, row);
       } else if (!connected && socket.type === "color" && (socket.optional || socket.default !== undefined)) {
-        const value = node.data[socket.id] ?? socket.default;
+        const value = variable ? socket.default : node.data[socket.id] ?? socket.default;
         const color = isColorValue(value) ? value : typeof value === "string" ? colorFromCss(value) : undefined;
-        row.append(colorField(color, socket.label, value => {
+        const { field, setColor } = colorField(color, socket.label, value => {
           const saved = colorPattern ? this.graph.nodes.find(item => item.id === node.id)?.data.pattern : undefined;
           if (value && typeof saved === "string") {
             const token = colorPatternTokens(saved)[index];
@@ -958,7 +1099,9 @@ export class NodeEditor {
           }
           this.editLiteral(node.id, socket.id, value, true);
           if (value) ramp?.setColor(socket.id, value);
-        }, { optional: socket.optional, isSet: value !== undefined, rgbOnly: socket.rgbOnly }));
+        }, { optional: socket.optional, isSet: value !== undefined, rgbOnly: socket.rgbOnly });
+        row.append(field);
+        if (variable) this.variableFields.set(node.id, value => { if (isColorValue(value)) setColor(value); });
       } else if (fontAxis && !connected) {
         row.append(this.fontAxisField(node, String(node.data.tag ?? socket.default)));
       } else if (fontFamily && !connected) {
@@ -1012,18 +1155,25 @@ export class NodeEditor {
           });
         }
         input.setAttribute("aria-label", label);
-        const literal = node.data[socket.id] ?? socket.default;
+        const literal = variable ? socket.default : node.data[socket.id] ?? socket.default;
         const position = frameOffset ? normalizeFrameOffset(literal)
           : socket.unitInterval && typeof literal === "number" ? clampUnit(literal) : literal;
         input.value = trimInput && typeof position === "number" ? trimText(position) : String(position ?? "");
         if (trimInput) trimFields[trimInput] = input;
         if (socket.optional) input.placeholder = node.kind === "scale" ? "Uniform" : node.kind === "grid" ? "Auto" : "—";
         input.checked = literal === true;
+        if (variable) this.variableFields.set(node.id, value => {
+          if (input.type === "checkbox") input.checked = value === true;
+          else input.value = String(value);
+        });
         if (input.type !== "checkbox") bindInputSelection(input);
         let editing = false;
         if (trimBoundary) input.addEventListener("focus", () => this.showTrimFrame(node.id, trimBoundary));
         input.addEventListener("blur", () => {
           editing = false;
+          if (variable && input.type === "number" && !Number.isFinite(input.valueAsNumber)) {
+            input.value = String(variableValue(variableFor(this.graph, node) ?? variable));
+          }
           if (frameOffset && Number.isFinite(input.valueAsNumber)) input.value = String(normalizeFrameOffset(input.valueAsNumber));
           if (trimBoundary && !input.classList.contains("nd-number-dragging")) this.clearTrimPreview();
         });
@@ -1044,7 +1194,7 @@ export class NodeEditor {
           const confirm = (value: number) => {
             if (!Number.isFinite(value)) return;
             const normalized = frameOffset ? normalizeFrameOffset(value) : socket.unitInterval ? unitValue(value) : value;
-            this.options.confirmNumber?.(node.id, socket.id, normalized);
+            this.options.confirmNumber?.(node.id, socket.id, normalized, variable?.id);
           };
           input.addEventListener("change", () => { if (!confirming) confirm(input.valueAsNumber); });
           input.addEventListener("keydown", event => {
@@ -1386,17 +1536,30 @@ export class NodeEditor {
 
   private editLiteral(id: string, key: string, value: Literal | undefined, first: boolean) {
     const current = this.graph.nodes.find(item => item.id === id);
-    if (!current || current.data[key] === value) return;
+    if (!current) return;
+    const previous = this.graph;
+    let next: Graph;
+    if (current.kind === "variable" && key === "value") {
+      const variable = variableFor(previous, current);
+      if (!variable || current.data.mode === "get" || isVariableSetter(previous, current) ||
+          !isVariableValue(variable.type, value) || variableValue(variable) === value) return;
+      next = { ...previous, variables: previous.variables.map(item => item === variable ? { ...item, value } : item) };
+      for (const node of next.nodes) {
+        if (node !== current && node.kind === "variable" && node.data.variable === variable.id) this.variableFields.get(node.id)?.(value);
+      }
+    } else {
+      if (current.data[key] === value) return;
+      const data = { ...current.data };
+      if (value === undefined) delete data[key];
+      else data[key] = value;
+      next = { ...previous, nodes: previous.nodes.map(item => item === current ? { ...item, data } : item) };
+    }
     if (first) {
-      this.past.push(this.graph);
+      this.past.push(previous);
       if (this.past.length > 75) this.past.shift();
       this.future.length = 0;
     }
-    const data = { ...current.data };
-    if (value === undefined) delete data[key];
-    else data[key] = value;
-    const previous = this.graph;
-    this.graph = { ...this.graph, nodes: this.graph.nodes.map(item => item === current ? { ...item, data } : item) };
+    this.graph = next;
     const changed = typeof value === "number" && (current.kind === "expression" || current.kind === "constant") &&
       this.options.setMotionFactor(id, key, value);
     if (changed && this.contentGraph(previous) === this.applied) this.applied = this.graph;
@@ -1705,6 +1868,41 @@ export class NodeEditor {
     this.change({ ...this.graph, nodes: this.graph.nodes.map(node => moved.get(node.id) ?? node) }, true);
   }
 
+  private layoutGraphNodes() {
+    const bounds = new Map<string, LayoutCard>();
+    for (const { id, x, y } of this.graph.nodes) {
+      const card = this.cards.get(id);
+      if (!card || !card.offsetWidth || !card.offsetHeight) continue;
+      const { offsetWidth: width, offsetHeight: height } = card;
+      const centered = card.classList.contains("nd-cable-point");
+      bounds.set(id, { id, x: x - (centered ? width / 2 : 0), y: y - (centered ? height / 2 : 0), width, height });
+    }
+    if (bounds.size < 2) return;
+
+    const viewport = this.viewport.getBoundingClientRect();
+    const socketY = (port: Port) => {
+      const position = this.portPosition(port, viewport);
+      const card = bounds.get(port.node);
+      if (position && card) return Math.round((this.worldPoint(position).y - card.y) * 8) / 8;
+    };
+    const cables = this.graph.edges.map(edge => ({
+      from: edge.from, to: edge.to,
+      outputY: socketY({ node: edge.from, output: edge.output }),
+      inputY: socketY({ node: edge.to, input: edge.input }),
+    }));
+    const positions = layoutNodes([...bounds.values()], cables, this.selected, alignedNodeGap);
+    const nodes = this.graph.nodes.map(node => {
+      const next = positions.get(node.id);
+      const before = bounds.get(node.id);
+      if (!next || !before || (next.x === before.x && next.y === before.y)) return node;
+      return { ...node, x: node.x + (next.x - before.x), y: node.y + (next.y - before.y) };
+    });
+    if (nodes.every((node, index) => node === this.graph.nodes[index])) return;
+    this.showInsertion();
+    this.viewport.focus();
+    this.change({ ...this.graph, nodes }, true);
+  }
+
   private track(start: PointerEvent, move: (event: PointerEvent) => void, finish: (event?: PointerEvent) => void) {
     this.cancelDrag?.();
     this.cancelDrag = trackPointerDrag(start, move, event => {
@@ -1858,7 +2056,7 @@ export class NodeEditor {
         if (next) { this.change(next); return; }
       }
       const next = insertion ? insertNodeOnEdge(this.graph, node, insertion.edge, insertion.input, insertion.output)?.graph ?? this.graph : this.graph;
-      const placement = next !== this.graph && insertion ? { node: id, edge: insertion.edge } : undefined;
+      const placement = next !== this.graph ? { node: id } : undefined;
       this.change({ ...next, nodes: next.nodes.map(item => moving.has(item.id) ? { ...item, x: item.x + dx, y: item.y + dy } : item) },
         next === this.graph, true, placement);
     });
@@ -1952,92 +2150,67 @@ export class NodeEditor {
     if (!insertion || !node) return;
     const result = insertNodeOnEdge(this.graph, node, insertion.edge, insertion.input, insertion.output);
     if (!result) { this.showInsertion(); return; }
-    this.change(result.graph, false, true, { node: node.id, edge: insertion.edge, point: this.worldPoint(insertion.point) });
+    this.change(result.graph, false, true, { node: node.id, point: this.worldPoint(insertion.point) });
     this.viewport.focus();
   }
 
-  private placeInsertedNode({ node: id, edge, point }: NodePlacement) {
-    const nodes = this.graph.nodes;
+  private placeInsertedNode({ node: id, point }: NodePlacement) {
+    const node = this.graph.nodes.find(item => item.id === id);
+    const card = this.cards.get(id);
+    if (!node || !card) return;
     const viewport = this.viewport.getBoundingClientRect();
-    const bounds = new Map<string, NodeBounds>();
-    for (const node of nodes) {
-      const card = this.cards.get(node.id);
-      if (!card) continue;
-      const rect = card.getBoundingClientRect();
-      const start = this.worldPoint({ x: rect.left - viewport.left, y: rect.top - viewport.top });
-      const end = this.worldPoint({ x: rect.right - viewport.left, y: rect.bottom - viewport.top });
-      bounds.set(node.id, { left: start.x, top: start.y, right: end.x, bottom: end.y });
-    }
-    const card = bounds.get(id);
-    if (!card) return;
-    const source = edge && bounds.get(edge.from);
-    const target = edge && bounds.get(edge.to);
-    const leftToRight = source && target && target.left >= source.right;
-    const gap = alignedNodeGap;
-    const overlaps = (a: NodeBounds, b: NodeBounds) => a.left < b.right + gap - 0.01 && a.right + gap > b.left + 0.01 &&
-      a.top < b.bottom + gap - 0.01 && a.bottom + gap > b.top + 0.01;
-    const move = (rect: NodeBounds, x: number, y: number): NodeBounds => ({
-      left: rect.left + x, right: rect.right + x, top: rect.top + y, bottom: rect.bottom + y,
-    });
-
-    let inserted = card;
+    const { left, top, width, height } = card.getBoundingClientRect();
+    let x = left;
+    let y = top;
     if (point) {
+      const anchor = this.viewportPoint(point);
       const input = this.graph.edges.find(connection => connection.to === id)?.input;
       const socket = input && this.portPosition({ node: id, input }, viewport);
-      const x = point.x - (card.left + card.right) / 2;
-      const y = point.y - (socket ? this.worldPoint(socket).y : (card.top + card.bottom) / 2);
-      inserted = move(card, x, y);
-      if (leftToRight && source && source.left < point.x && overlaps(inserted, source)) {
-        inserted = move(inserted, source.right + gap - inserted.left, 0);
+      x = viewport.left + anchor.x - width / 2;
+      y += anchor.y - (socket ? socket.y : top - viewport.top + height / 2);
+    }
+
+    const gap = alignedNodeGap * this.view.zoom;
+    const maxDistance = Math.max(width + gap, 2 * gap);
+    // Keep nearby placements in view, allowing for cards already clipped at the requested position.
+    const minX = Math.max(x - maxDistance, Math.min(x, viewport.left));
+    const maxX = Math.min(x + maxDistance, Math.max(x, viewport.right - width));
+    const minY = Math.max(y - maxDistance, Math.min(y, viewport.top));
+    const maxY = Math.min(y + maxDistance, Math.max(y, viewport.bottom - height));
+    const candidatesX = new Set([x]);
+    const candidatesY = new Set([y]);
+    const blocked: NodeBounds[] = [];
+    for (const [other, element] of this.cards) {
+      if (other === id) continue;
+      const rect = element.getBoundingClientRect();
+      // Express each obstacle as the positions where the new card's top left cannot land.
+      const bounds = { left: rect.left - width - gap, right: rect.right + gap, top: rect.top - height - gap, bottom: rect.bottom + gap };
+      if (bounds.left >= maxX || bounds.right <= minX || bounds.top >= maxY || bounds.bottom <= minY) continue;
+      blocked.push(bounds);
+      for (const value of [bounds.left, bounds.right]) if (value >= minX && value <= maxX) candidatesX.add(value);
+      for (const value of [bounds.top, bounds.bottom]) if (value >= minY && value <= maxY) candidatesY.add(value);
+    }
+
+    // A closest free position is at the anchor or on an edge or corner of the blocked area.
+    let best = { x, y };
+    let nearest = Infinity;
+    for (const candidateX of candidatesX) {
+      const distanceX = (candidateX - x) ** 2;
+      if (distanceX >= nearest) continue;
+      for (const candidateY of candidatesY) {
+        const distance = distanceX + (candidateY - y) ** 2;
+        if (distance >= nearest || distance > maxDistance ** 2) continue;
+        if (blocked.some(rect => candidateX > rect.left && candidateX < rect.right &&
+            candidateY > rect.top && candidateY < rect.bottom)) continue;
+        best = { x: candidateX, y: candidateY };
+        nearest = distance;
       }
     }
 
-    const positions = new Map([[id, inserted]]);
-    // Keep the downstream layout together when the original destination blocks a splice.
-    if (edge && target && leftToRight && !this.graph.edges.includes(edge) && overlaps(inserted, target)) {
-      let shift = inserted.right + gap - target.left;
-      const downstream = new Set([edge.to]);
-      for (const from of downstream) {
-        for (const connection of this.graph.edges) {
-          if (connection.from === from) downstream.add(connection.to);
-        }
-      }
-      const chain = [...bounds].filter(([other]) => downstream.has(other)).sort(([, a], [, b]) => b.left - a.left);
-      for (const [, rect] of chain) {
-        if (overlaps(inserted, move(rect, shift, 0))) shift = inserted.right + gap - rect.left;
-      }
-      for (const [other, rect] of chain) positions.set(other, move(rect, shift, 0));
-    }
-
-    const movedBounds = [...positions.values()];
-    const settled = [...movedBounds];
-    const distance = (rect: NodeBounds) => Math.abs(rect.left - inserted.left) + Math.abs(rect.top - inserted.top);
-    for (const [other, rect] of [...bounds].sort(([, a], [, b]) => distance(a) - distance(b))) {
-      if (positions.has(other)) continue;
-      const blocker = movedBounds.find(placed => overlaps(rect, placed));
-      if (!blocker) { settled.push(rect); continue; }
-      const right = blocker.right + gap - rect.left;
-      const down = blocker.bottom + gap - rect.top;
-      const pushRight = rect.top < blocker.top || (rect.left >= blocker.left && right <= down);
-      let shifted = rect;
-      let hit: NodeBounds | undefined = blocker;
-      while (hit) {
-        shifted = pushRight ? move(shifted, hit.right + gap - shifted.left, 0)
-          : move(shifted, 0, hit.bottom + gap - shifted.top);
-        hit = settled.find(placed => overlaps(shifted, placed));
-      }
-      positions.set(other, shifted);
-      movedBounds.push(shifted);
-      settled.push(shifted);
-    }
-
-    this.graph = { ...this.graph, nodes: nodes.map(item => {
-      const next = positions.get(item.id), original = bounds.get(item.id);
-      if (!next || !original || next === original) return item;
-      const moved = { ...item, x: item.x + next.left - original.left, y: item.y + next.top - original.top };
-      this.positionCard(moved);
-      return moved;
-    }) };
+    if (best.x === left && best.y === top) return;
+    const moved = { ...node, x: node.x + (best.x - left) / this.view.zoom, y: node.y + (best.y - top) / this.view.zoom };
+    this.graph = { ...this.graph, nodes: this.graph.nodes.map(item => item === node ? moved : item) };
+    this.positionCard(moved);
   }
 
   private routedOutputEdges(port: Port) {
@@ -2313,7 +2486,7 @@ export class NodeEditor {
     if (!next) return false;
     this.selectNode(node.id);
     const { edge } = next;
-    this.change(next.graph, false, true, { node: node.id, edge, point: edge ? point : undefined });
+    this.change(next.graph, false, true, { node: node.id, point: edge ? point : undefined });
     const nameInput = node.kind === "createVariable" && this.cards.get(node.id)?.querySelector<HTMLInputElement>("input");
     (nameInput || this.viewport).focus();
     return true;
@@ -2728,6 +2901,13 @@ export class NodeEditor {
         !event.defaultPrevented && !event.isComposing && !this.cancelDrag && this.menu.hidden && this.selected.size > 1) {
       event.preventDefault();
       this.alignSelectedNodes();
+    }
+    if (key === "l" && !command && !event.altKey && !event.shiftKey &&
+        !event.defaultPrevented && !event.isComposing && !this.cancelDrag && this.menu.hidden &&
+        this.viewport.contains(target) && !target.closest("[contenteditable], [role='textbox'], .nd-navigation")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) this.layoutGraphNodes();
     }
     if (event.key === "Delete" && !this.cancelDrag && !target.closest(".nd-gradient, .nd-color-field, .nd-trim-timeline")) {
       if (this.selectedEdge) this.removeEdge(this.selectedEdge);

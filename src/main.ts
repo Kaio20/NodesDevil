@@ -25,14 +25,14 @@ import { showFatalOverlay, rendererFailureMessage } from "./fatal-overlay";
 import { FrameRenderer } from "./renderer";
 import type { Renderer } from "./renderer-interface";
 import { EvalController } from "./eval-controller";
-import { graphTempoRate, graphTimeUpdates, signalGraph, starterGraph, type Graph } from "./node-graph";
+import { graphTempoRate, graphTimeUpdates, isVariableSetter, signalGraph, starterGraph, variableFor, type Graph } from "./node-graph";
 import { FloatMemory, HeldKeys, type FloatInputs } from "./node-live-controls";
 import { NodeEditor } from "./node-editor";
 import { compileLiveGraph, mediaUrl, NodePreviews, readLiveGraph, registerLiveGraph } from "./node-runtime";
 import { NodeMotions, NodeTime, NodeTransport } from "./node-transport";
-import { exportNodeCode } from "./node-code";
 import { NodeProjection } from "./node-projection";
-import { loadNodes, saveNodes, type NodeSession } from "./node-session";
+import { loadNodes, parseProject, saveNodes, serializeProject, type NodeProject, type NodeSession } from "./node-session";
+import { openProjectFile, saveProjectFile } from "./project-files";
 import { createExampleGraph } from "./node-examples";
 import { loadExampleMedia } from "./media-loader";
 import { loadTextureLibrary, onTextureLibraryChange } from "./texture-library";
@@ -315,10 +315,14 @@ const urlState = loadFromUrl();
 const desktopCodeKey = "nodesdevil-desktop-code";
 const desktopModeKey = "nodesdevil-desktop-mode";
 const savedNodes = loadNodes();
-const initialGraph = savedNodes?.draft ?? starterGraph();
+function newProject(name: string): NodeProject {
+  const draft = starterGraph();
+  return { id: crypto.randomUUID(), name, draft, view: { x: 0, y: 0, zoom: 1, previews: [draft.nodes[0].id] } };
+}
+const initialProject = savedNodes?.active ?? newProject("Project 1");
 const session: NodeSession = savedNodes ?? {
-  draft: initialGraph,
-  view: { x: 0, y: 0, zoom: 1, previews: [initialGraph.nodes[0].id] },
+  projects: [initialProject],
+  active: initialProject,
   media: [],
 };
 let confirmedFloatGraph: Graph | undefined;
@@ -326,11 +330,12 @@ function timeNodeIds(...graphs: (Graph | undefined)[]) {
   return new Set(graphs.flatMap(graph => graph?.nodes.filter(node => node.kind === "time").map(node => node.id) ?? []));
 }
 function syncPreviewTime(now: number, restart = false) {
-  previewTime.configure(graphTempoRate(session.draft), graphTimeUpdates(session.draft), now, restart);
-  previewTime.trackNodes(timeNodeIds(session.draft, session.live), now);
+  const { active, output, live } = session;
+  previewTime.configure(graphTempoRate(active.draft), graphTimeUpdates(active.draft), now, restart);
+  previewTime.trackNodes(timeNodeIds(active.draft, active === output ? live : undefined), now);
 }
 const timeStart = performance.now();
-const timeGraph = session.live ?? initialGraph;
+const timeGraph = session.live ?? initialProject.draft;
 liveTime.configure(graphTempoRate(timeGraph), graphTimeUpdates(timeGraph), timeStart, true);
 liveTime.trackNodes(timeNodeIds(session.live), timeStart);
 syncPreviewTime(timeStart, true);
@@ -383,6 +388,72 @@ const codeEditor = setupEditor(
 
 const nodeHost = document.getElementById("node-editor")!;
 const codeBar = document.getElementById("nd-code-bar")!;
+function refreshProjectTabs(focus = false) {
+  nodeEditor.showProjectTabs(session.projects, session.active, session.output, focus);
+}
+
+function selectProject(project: NodeProject) {
+  if (project === session.active) return;
+  nodeEditor.showProject(project);
+  session.active = project;
+  const now = performance.now();
+  syncPreviewTime(now, true);
+  if (project === session.output) previewTime.alignNodes(timeNodeIds(session.live), liveTime, now);
+  refreshProjectTabs(true);
+  saveWorkspace();
+}
+
+function addProject(project: NodeProject) {
+  session.projects.push(project);
+  selectProject(project);
+}
+
+let nextProjectNumber = 2;
+function createProject() {
+  while (session.projects.some(project => project.name === `Project ${nextProjectNumber}`)) nextProjectNumber++;
+  addProject(newProject(`Project ${nextProjectNumber++}`));
+}
+
+let projectDialogOpen = false;
+function projectName(filename: string) {
+  return filename.replace(/\.txt$/i, "").trim() || "Project";
+}
+
+async function saveProject() {
+  if (projectDialogOpen) return;
+  projectDialogOpen = true;
+  const project = session.active;
+  try {
+    nodeEditor.clearProjectFileError();
+    const text = serializeProject(project, persistableMedia(getAllEntries()));
+    const file = await saveProjectFile(project.name, text);
+    if (file) {
+      project.name = projectName(file);
+      refreshProjectTabs();
+      saveWorkspace();
+    }
+  } catch (error) {
+    nodeEditor.showProjectFileError(`Could not save project. ${error instanceof Error ? error.message : String(error)}`);
+  } finally { projectDialogOpen = false; }
+}
+
+async function loadProject() {
+  if (projectDialogOpen) return;
+  projectDialogOpen = true;
+  try {
+    nodeEditor.clearProjectFileError();
+    const file = await openProjectFile();
+    if (!file) return;
+    const project = parseProject(file.text);
+    if (!project) throw new Error("The file is not a valid NodesDevil project.");
+    const { media, ...document } = project;
+    importNodeMedia(media);
+    addProject({ id: crypto.randomUUID(), name: projectName(file.name), ...document });
+  } catch (error) {
+    nodeEditor.showProjectFileError(`Could not load project. ${error instanceof Error ? error.message : String(error)}`);
+  } finally { projectDialogOpen = false; }
+}
+
 function showWorkspace(next: typeof mode) {
   mode = next;
   if (isDesktop) {
@@ -406,27 +477,33 @@ function showWorkspace(next: typeof mode) {
 }
 
 const nodeEditor = new NodeEditor(nodeHost, {
-  graph: session.draft,
-  view: session.view,
-  save: graph => {
-    session.draft = graph;
-    syncPreviewTime(performance.now());
+  graph: session.active.draft,
+  view: session.active.view,
+  save: (graph, view) => {
+    const project = session.projects.find(project => project.view === view)!;
+    project.draft = graph;
+    if (project === session.active) syncPreviewTime(performance.now());
     saveWorkspace();
   },
   setMotionFactor: (id, input, value) => {
-    if (!session.live) return false;
+    if (!session.live || session.active !== session.output) return false;
     const cycle = cpsController.tick(performance.now()).cycle;
     if (!liveMotions.setFactor(id, input, cycle, value)) return false;
     const live = session.live;
     session.live = { ...live, nodes: live.nodes.map(node => node.id === id ? { ...node, data: { ...node.data, [input]: value } } : node) };
     return true;
   },
-  confirmNumber: (id, input, value) => {
+  confirmNumber: (id, input, value, variableId) => {
+    if (session.active !== session.output) return;
     const live = confirmedFloatGraph;
     if (!live || !live.nodes.some(node => node.kind === "floatMemory")) return;
     const graph = signalGraph(live);
     const nodes = new Map(graph.nodes.map(node => [node.id, node]));
-    if (!nodes.has(id)) return;
+    const sourceNode = nodes.get(id);
+    if (!sourceNode) return;
+    const variable = sourceNode.kind === "variable" ? variableFor(graph, sourceNode) : undefined;
+    if (sourceNode.kind === "variable" && (!variable || variable.id !== variableId || variable.type !== "number" ||
+        graph.nodes.some(node => node.data.variable === variable.id && isVariableSetter(graph, node)))) return;
     const affected = new Set([id]);
     for (const source of affected) {
       const node = nodes.get(source);
@@ -440,8 +517,9 @@ const nodeEditor = new NodeEditor(nodeHost, {
     }
     const memories = graph.nodes.filter(node => node.kind === "floatMemory" && affected.has(node.id));
     if (!memories.length) return;
-    const candidate = { ...live, nodes: live.nodes.map(node => node.id === id
-      ? { ...node, data: { ...node.data, [input]: value } } : node) };
+    const candidate = variable
+      ? { ...live, variables: live.variables.map(item => item.id === variable.id ? { ...item, value } : item) }
+      : { ...live, nodes: live.nodes.map(node => node.id === id ? { ...node, data: { ...node.data, [input]: value } } : node) };
     const now = performance.now();
     const cycle = cpsController.tick(now).cycle;
     try {
@@ -467,7 +545,9 @@ const nodeEditor = new NodeEditor(nodeHost, {
       warn(error instanceof Error ? error.message : String(error));
     }
   },
-  run: (graph, restart) => {
+  run: (graph, restart, view) => {
+    const project = session.projects.find(project => project.view === view)!;
+    restart ||= session.output !== undefined && session.output !== project;
     try {
       const now = performance.now();
       const phase = cpsController.tick(now);
@@ -486,6 +566,7 @@ const nodeEditor = new NodeEditor(nodeHost, {
       const activeTimeNodes = timeNodeIds(graph);
       liveTime.trackNodes(activeTimeNodes, now, restart ? undefined : previewTime);
       const playback = cpsController.tick(now);
+      if (session.output && session.output !== project) liveControls.floats.bind(new Map(), graphTimeUpdates(graph), playback.cycle, now);
       liveControls.floats.bind(next.floatInputs, graphTimeUpdates(graph), playback.cycle, now);
       liveTime.advance(playback.cycle, playback.cps, now);
       previewTime.advance(playback.cycle, playback.cps, now);
@@ -494,21 +575,19 @@ const nodeEditor = new NodeEditor(nodeHost, {
       previews.refreshSceneSnapshot();
       session.live = graph;
       confirmedFloatGraph = graph;
-      syncPreviewTime(now, restart);
-      previewTime.alignNodes(activeTimeNodes, liveTime, now);
+      if (session.output !== project) {
+        session.output = project;
+        refreshProjectTabs();
+      }
+      syncPreviewTime(now, restart && session.active === project);
+      if (session.active === project) previewTime.alignNodes(activeTimeNodes, liveTime, now);
       saveWorkspace();
       return null;
     } catch (error) {
       return error instanceof Error ? error : new Error(String(error));
     }
   },
-  showCode: () => showWorkspace("code"),
-  exportCode: graph => {
-    const code = exportNodeCode(graph, getAllEntries());
-    showWorkspace("code");
-    if (code === currentCode) saveWorkspace();
-    else setCode(code);
-  },
+  projects: { select: selectProject, create: createProject, save: saveProject, load: loadProject },
   openReference: entry => sidebarControls.openReference(entry),
   openOutput: () => projection.open(),
   bindProjectionToggle: button => projection.bindToggle(button),
@@ -535,13 +614,14 @@ new ResizeObserver(measureSidebar).observe(sidebar);
 new MutationObserver(measureSidebar).observe(sidebar, { attributes: true, attributeFilter: ["class"] });
 const sidebarControls = setupSidebar(!urlState && !savedNodes, mode === "nodes" ? "videos" : undefined, example => {
   showWorkspace("nodes");
-  nodeEditor.loadExample(createExampleGraph(example.name));
+  nodeEditor.loadExample(createExampleGraph(example.name), !session.output || session.active === session.output);
   void loadExampleMedia(example.media ?? []);
 });
 addOnChange(() => { nodeEditor.mediaChanged(); saveWorkspace(); });
 onTextureLibraryChange(() => nodeEditor.mediaChanged());
 onFftConfigChange(saveWorkspace);
 showWorkspace(mode);
-if (mode === "nodes") nodeEditor.run(session.live ?? (savedNodes ? starterGraph() : initialGraph));
+refreshProjectTabs();
+if (mode === "nodes") nodeEditor.run(session.live ?? (savedNodes ? starterGraph() : initialProject.draft), false, session.output?.view);
 window.addEventListener("pagehide", () => previews.dispose());
 scheduleFrame();

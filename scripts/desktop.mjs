@@ -3,6 +3,7 @@ import { createReadStream, cpSync, existsSync, mkdirSync, mkdtempSync, readFileS
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -10,6 +11,10 @@ const script = fileURLToPath(import.meta.url);
 const readVersion = () => JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version;
 const version = readVersion();
 const tag = `v${version}`;
+const macTarget = "universal-apple-darwin";
+const macPackage = "macos-universal.dmg";
+const isMac = process.platform === "darwin";
+const hostPackage = isMac ? macPackage : `windows-${process.arch}.exe`;
 
 function run(command, args, { capture = false, env = process.env, allowFailure = false } = {}) {
   const result = spawnSync(command, args, {
@@ -36,10 +41,9 @@ function checksum(file) {
   });
 }
 
-function outputLocation(channel, outputVersion = version) {
-  const directory = path.join(root, "artifacts", channel);
+function outputLocation(channel, outputVersion = version, platform = hostPackage, directory = path.join(root, "artifacts", channel)) {
   const suffix = channel === "preview" ? "-preview" : "";
-  const file = path.join(directory, `NodesDevil-${outputVersion}${suffix}-windows-${process.arch}.exe`);
+  const file = path.join(directory, `NodesDevil-${outputVersion}${suffix}-${platform}`);
   return { directory, file, manifest: `${file}.json` };
 }
 
@@ -60,17 +64,32 @@ async function build(channel) {
     app: { windows: config.app.windows.map(window => ({ ...window, title: "NodesDevil Preview" })) },
   } : {};
   const targetDir = path.join(root, "src-tauri", "target");
-  run("cargo", ["build", "--locked", "--release", "--manifest-path", "src-tauri/Cargo.toml"], {
-    env: { ...process.env, CARGO_TARGET_DIR: targetDir, TAURI_CONFIG: JSON.stringify(tauriConfig) },
-  });
+  const env = { ...process.env, CARGO_TARGET_DIR: targetDir };
+  let bundle = path.join(targetDir, "release", "nodesdevil.exe");
+  let launch = output.file;
+  if (isMac) {
+    const product = tauriConfig.productName ?? config.productName;
+    const bundleDir = path.join(targetDir, macTarget, "release", "bundle");
+    bundle = path.join(bundleDir, "dmg", `${product}_${version}_universal.dmg`);
+    launch = path.join(bundleDir, "macos", `${product}.app`);
+    run(process.execPath, [
+      path.join(root, "node_modules/@tauri-apps/cli/tauri.js"), "build", "--ci",
+      "--target", macTarget, "--bundles", "dmg", "--config", JSON.stringify(tauriConfig), "--", "--locked",
+    ], { env });
+  } else {
+    run("cargo", ["build", "--locked", "--release", "--manifest-path", "src-tauri/Cargo.toml"], {
+      env: { ...env, TAURI_CONFIG: JSON.stringify(tauriConfig) },
+    });
+  }
   if (commit !== commitAtHead() || (!dirty && isDirty())) throw new Error("Source changed during the build. Build the package again.");
 
   mkdirSync(output.directory, { recursive: true });
-  cpSync(path.join(targetDir, "release", "nodesdevil.exe"), output.file);
+  cpSync(bundle, output.file);
   const sha256 = await checksum(output.file);
   writeFileSync(output.manifest, `${JSON.stringify({ channel, version, tag, commit, dirty, sha256 }, null, 2)}\n`);
   console.log(output.file);
   if (channel === "release" && dirty) console.log("Local candidate built with uncommitted changes. A GitHub release requires a clean version commit.");
+  return launch;
 }
 
 function githubRepository() {
@@ -108,15 +127,36 @@ async function verifyAsset(repo, asset, expected) {
   }
 }
 
-async function publish() {
-  const output = outputLocation("release");
+async function verifyBuild(output, commit) {
   const manifest = JSON.parse(readFileSync(output.manifest, "utf8"));
-  const commit = commitAtHead();
-  if (manifest.channel !== "release" || manifest.version !== version || manifest.tag !== tag || manifest.commit !== commit || manifest.dirty || isDirty()) {
+  if (manifest.channel !== "release" || manifest.version !== version || manifest.tag !== tag || manifest.commit !== commit || manifest.dirty !== false) {
     throw new Error("Build the release from the current clean version commit before publishing.");
   }
   const expected = await checksum(output.file);
-  if (manifest.sha256 !== expected) throw new Error("The local executable changed after it was built.");
+  if (manifest.sha256 !== expected) throw new Error(`${output.file} changed after it was built.`);
+  return expected;
+}
+
+async function downloadMacBuild(repo, commit, directory) {
+  let runId;
+  for (let attempt = 0; attempt < 12 && !runId; attempt++) {
+    const result = run("gh", [
+      "run", "list", "--repo", repo, "--workflow", "desktop-macos.yml", "--branch", tag,
+      "--commit", commit, "--limit", "1", "--json", "databaseId", "--jq", ".[0].databaseId // empty",
+    ], { capture: true });
+    runId = result.stdout;
+    if (!runId) await delay(5000);
+  }
+  if (!runId) throw new Error(`The macOS workflow for ${tag} was not found on GitHub Actions.`);
+  run("gh", ["run", "watch", runId, "--repo", repo, "--exit-status"]);
+  run("gh", ["run", "download", runId, "--repo", repo, "--name", "nodesdevil-macos", "--dir", directory]);
+}
+
+async function publish() {
+  const commit = commitAtHead();
+  if (isDirty()) throw new Error("Publish from the current clean version commit.");
+  const windows = outputLocation("release");
+  const windowsHash = await verifyBuild(windows, commit);
   const repo = githubRepository();
   let release = readRelease(repo);
   const localTag = git(["rev-parse", "--verify", `refs/tags/${tag}^{commit}`], true).stdout;
@@ -125,24 +165,41 @@ async function publish() {
     run("git", ["push", "origin", `${localTag ? `refs/tags/${tag}` : commit}:refs/tags/${tag}`]);
   }
   if (remoteTagCommit() !== commit) throw new Error(`${tag} points to a different commit on GitHub.`);
-  if (!release) {
-    run("gh", ["release", "create", tag, "--repo", repo, "--draft", "--verify-tag", "--generate-notes"]);
-    release = readRelease(repo);
+  const directory = mkdtempSync(path.join(tmpdir(), "nodesdevil-macos-"));
+  const mac = outputLocation("release", version, macPackage, directory);
+  try {
+    await downloadMacBuild(repo, commit, directory);
+    const macHash = await verifyBuild(mac, commit);
+    if (!release) {
+      run("gh", [
+        "release", "create", tag, "--repo", repo, "--draft", "--verify-tag", "--generate-notes",
+        "--title", `NodesDevil ${tag}`,
+        "--notes", "Desktop builds for Windows x64 (WebView2) and macOS (Intel and Apple Silicon). The macOS app is ad-hoc signed and has no Apple notarization.",
+      ]);
+      release = readRelease(repo);
+    }
+    if (release?.tagName !== tag) throw new Error(`Could not confirm the release for ${tag}.`);
+    for (const [file, hash] of [[windows.file, windowsHash], [mac.file, macHash]]) {
+      const name = path.basename(file);
+      let asset = release.assets.find(item => item.name === name);
+      if (!asset && release.isDraft) {
+        run("gh", ["release", "upload", tag, file, "--repo", repo]);
+        release = readRelease(repo);
+        asset = release?.assets.find(item => item.name === name);
+      }
+      if (!asset) throw new Error(`No uploaded asset found for ${name}.`);
+      await verifyAsset(repo, asset, hash);
+    }
+    if (release.isDraft) run("gh", ["release", "edit", tag, "--repo", repo, "--draft=false", "--verify-tag"]);
+    const published = readRelease(repo);
+    if (!published || published.isDraft || published.tagName !== tag) throw new Error("Release publication could not be verified.");
+    console.log(published.url);
+  } finally {
+    for (const file of [mac.file, mac.manifest]) {
+      if (existsSync(file)) unlinkSync(file);
+    }
+    rmdirSync(directory);
   }
-  if (release?.tagName !== tag) throw new Error(`Could not confirm the release for ${tag}.`);
-  const name = path.basename(output.file);
-  let asset = release.assets.find(item => item.name === name);
-  if (!asset && release.isDraft) {
-    run("gh", ["release", "upload", tag, output.file, "--repo", repo]);
-    release = readRelease(repo);
-    asset = release?.assets.find(item => item.name === name);
-  }
-  if (!asset) throw new Error(`No uploaded asset found for ${name}.`);
-  await verifyAsset(repo, asset, expected);
-  if (release.isDraft) run("gh", ["release", "edit", tag, "--repo", repo, "--draft=false", "--verify-tag"]);
-  const published = readRelease(repo);
-  if (!published || published.isDraft || published.tagName !== tag) throw new Error("Release publication could not be verified.");
-  console.log(published.url);
 }
 
 function bump(increment) {
@@ -156,16 +213,18 @@ function bump(increment) {
 }
 
 try {
-  if (process.platform !== "win32") throw new Error("The current packaging commands target Windows.");
+  if (process.platform !== "win32" && !isMac) throw new Error("Build on Windows or macOS.");
   const [action, increment] = process.argv.slice(2);
   if (action === "preview" || action === "release") await build(action);
   else if (action === "run") {
-    await build("preview");
-    run(outputLocation("preview").file, []);
-  }
-  else if (action === "bump") bump(increment);
-  else if (action === "publish") await publish();
-  else throw new Error("Choose preview, release, run, bump or publish.");
+    const launch = await build("preview");
+    if (isMac) run("open", [launch]);
+    else run(launch, []);
+  } else if (action === "bump" || action === "publish") {
+    if (isMac) throw new Error("Publish from Windows using the locally built Windows executable.");
+    if (action === "bump") bump(increment);
+    else await publish();
+  } else throw new Error("Choose preview, release, run, bump or publish.");
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

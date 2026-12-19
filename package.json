@@ -63,6 +63,7 @@
     "wawoff2": "^2.0.1"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
     "@types/node": "^22.20.5",
     "@types/qrcode-generator": "^0.0.16",
     "@vitest/browser": "^4.0.18",

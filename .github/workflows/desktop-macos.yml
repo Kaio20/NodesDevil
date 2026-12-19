@@ -1,0 +1,62 @@
+name: macOS desktop release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Check release tag
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "$GITHUB_REF" = "refs/tags/v$version"
+      - name: Install dependencies
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          npm ci
+      - name: Build universal disk image
+        run: npm run build:release
+      - name: Verify and launch the packaged app
+        run: |
+          dmg=(artifacts/release/NodesDevil-*-macos-universal.dmg)
+          hdiutil verify "${dmg[0]}"
+          mount="$(mktemp -d)"
+          hdiutil attach "${dmg[0]}" -nobrowse -readonly -mountpoint "$mount"
+          cleanup() {
+            if [[ -n "${pid:-}" ]]; then
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+            hdiutil detach "$mount"
+          }
+          trap cleanup EXIT
+          app="$mount/NodesDevil.app"
+          codesign --verify --deep --strict "$app"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+          NODESDEVIL_DATA_DIR="$RUNNER_TEMP/nodesdevil-smoke" "$app/Contents/MacOS/$executable" &
+          pid=$!
+          sleep 5
+          kill -0 "$pid"
+          test -d "$RUNNER_TEMP/nodesdevil-smoke/library"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nodesdevil-macos
+          path: |
+            artifacts/release/NodesDevil-*-macos-universal.dmg
+            artifacts/release/NodesDevil-*-macos-universal.dmg.json
+          if-no-files-found: error
+          compression-level: 0

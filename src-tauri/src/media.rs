@@ -197,8 +197,7 @@ impl Library {
         if self.preparation_cancelled() {
             return Err("Preparation cancelled".into());
         }
-        let ffmpeg = std::env::var_os("NODESDEVIL_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-        let mut command = Command::new(ffmpeg);
+        let mut command = Command::new(ffmpeg_executable());
         let encoder_args: &[&str] = match encoder {
             Encoder::Nvenc => &[
                 "-c:v",
@@ -290,6 +289,19 @@ impl Library {
             .as_ref()
             .is_some_and(|job| job.cancelled)
     }
+}
+
+fn ffmpeg_executable() -> std::ffi::OsString {
+    if let Some(executable) = std::env::var_os("NODESDEVIL_FFMPEG") {
+        return executable;
+    }
+    #[cfg(target_os = "macos")]
+    for executable in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"] {
+        if Path::new(executable).is_file() {
+            return executable.into();
+        }
+    }
+    "ffmpeg".into()
 }
 
 #[derive(serde::Serialize)]

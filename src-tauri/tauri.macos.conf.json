@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "icon": [
+      "../public/apple-touch-icon.png",
+      "../public/favicon-32x32.png",
+      "../public/favicon-16x16.png"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "signingIdentity": "-"
+    }
+  }
+}

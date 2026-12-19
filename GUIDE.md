@@ -4,26 +4,28 @@ NodesDevil is a node editor for live visuals, built on Pico Devil and the rhythm
 
 ## Getting started
 
-Run the Windows EXE to open the node graph. The app uses Microsoft Edge WebView2. To build the preview from this checkout, install Node.js, Rust with the MSVC toolchain, and the Visual Studio C++ build tools, then run:
+On Windows, run the EXE with Microsoft Edge WebView2 installed. On macOS 13 or later, open the universal DMG and drag NodesDevil into Applications. The macOS app has an ad-hoc signature and macOS may require approval in Privacy & Security when opening it for the first time.
+
+To build the preview from this checkout, install Node.js and Rust. On Windows, use the MSVC toolchain and Visual Studio C++ build tools. On macOS, install the Xcode command line tools and run `rustup target add aarch64-apple-darwin x86_64-apple-darwin`. Then run the following commands.
 
 ```
 npm ci
 npm run build:preview
 ```
 
-Open the executable under `artifacts/preview`, or run `npm start` to build and open it. Preview builds use their own app data directory. Select **Code** to open the text editor, or **Export Code** to translate the current draft into runnable PicoDevil code. The export follows the connections to each Output. A Position node becomes `.x(...)` and `.y(...)`, and cables from signal nodes become expressions in those arguments. Specialized operations such as pixel fields use the NodesDevil runtime. Select **Nodes** to continue editing, then export again to update the code. Press **Ctrl/Cmd+Enter** to run the active workspace.
+Open the EXE or DMG under `artifacts/preview`, or run `npm start` to build and launch the preview. Preview builds use their own app data directory. Select **Code** to open the text editor, or **Export Code** to translate the current draft into runnable PicoDevil code. The export follows the connections to each Output. A Position node becomes `.x(...)` and `.y(...)`, and cables from signal nodes become expressions in those arguments. Specialized operations such as pixel fields use the NodesDevil runtime. Select **Nodes** to continue editing, then export again to update the code. Press **Ctrl/Cmd+Enter** to run the active workspace.
 
 In **Videos**, select **Add** or drop a clip into the tab to copy it to the local library. Imported clips work offline after restarting. The managed copies live in the app data `library` folder. Setting `NODESDEVIL_DATA_DIR` before starting the app selects another media data directory, for example on a drive with more space.
 
-Switch **Videos** to its edit view and select **Prepare** to make a seek-friendly copy. Install FFmpeg on `PATH` or set `NODESDEVIL_FFMPEG` to its executable. The app tries NVIDIA NVENC for video encoding and falls back to `libx264` when NVENC is unavailable. The message after preparation identifies the encoder. Set `NODESDEVIL_VIDEO_ENCODER=cpu` to select software encoding. Only one clip is prepared at a time, and the original copy stays in the library.
+Switch **Videos** to its edit view and select **Prepare** to make a seek-friendly copy. Install FFmpeg on `PATH` or set `NODESDEVIL_FFMPEG` to its executable. The macOS app also finds FFmpeg installed in the standard Homebrew locations when launched from Finder. The app tries NVIDIA NVENC for video encoding and falls back to `libx264` when NVENC is unavailable. The message after preparation identifies the encoder. Set `NODESDEVIL_VIDEO_ENCODER=cpu` to select software encoding. Only one clip is prepared at a time, and the original copy stays in the library.
 
 Live effects and compositing use WebGL2. **Open Output** opens the projection window. Move it to the projector and press **F11** or double-click for fullscreen.
 
-### Windows release
+### Desktop release
 
-Run `npm run release:bump -- patch` from a clean checkout with GitHub CLI access to `origin` and FFmpeg on the build machine. The command bumps the version, builds the Windows EXE locally, tests the packaged app, and publishes the tested file under that version's tag. Use `minor`, `major`, or a specific stable version when needed.
+Run `npm run release:bump -- patch` on Windows from a clean checkout with GitHub CLI access to `origin` and FFmpeg installed. The command bumps the version, builds and tests the Windows EXE locally, pushes the tag to trigger the macOS build in GitHub Actions, and publishes both files together. Use `minor`, `major`, or a specific stable version when needed.
 
-For separate build and publication steps, bump with `npm version`, then run `npm run build:release` and test the EXE under `artifacts/release`. Use `npm run release:publish` to upload that exact build. It checks the build revision and uploaded checksum. If publication is interrupted after a bump, use the separate commands to finish the same version.
+For separate build and publication steps, bump with `npm version`, then run `npm run build:release` and test the EXE under `artifacts/release`. Use `npm run release:publish` to publish that exact Windows build together with the macOS artifact from the same commit. Both assets are verified before the release goes live. If publication is interrupted after a bump, use the separate commands to finish the same version.
 
 If **Run** reports a missing connection, such as “Image needs a connection,” the affected input turns red. A red outline briefly expands around the input, and a rectangular wave spreads from the socket across the graph. Connect a compatible output to that input and run the graph again. With reduced motion enabled, the red highlight appears without the animations.
 

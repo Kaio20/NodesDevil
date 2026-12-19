@@ -74,7 +74,7 @@ async function build(channel) {
     launch = path.join(bundleDir, "macos", `${product}.app`);
     run(process.execPath, [
       path.join(root, "node_modules/@tauri-apps/cli/tauri.js"), "build", "--ci",
-      "--target", macTarget, "--bundles", "dmg", "--config", JSON.stringify(tauriConfig), "--", "--locked",
+      "--target", macTarget, "--bundles", "app,dmg", "--config", JSON.stringify(tauriConfig), "--", "--locked",
     ], { env });
   } else {
     run("cargo", ["build", "--locked", "--release", "--manifest-path", "src-tauri/Cargo.toml"], {

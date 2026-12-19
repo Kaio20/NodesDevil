@@ -9,8 +9,9 @@ import { compilePixelRaster, fieldVertexSource } from './webgl-pixel-field';
 import {
   compileInto, OP_FLOATS, MAX_OPS,
   OP_SAMPLE, OP_BARREL, OP_PIXELATE, OP_WRAP,
-  OP_CONTRAST, OP_BRIGHTNESS, OP_COLOR_OKLAB, OP_ALPHA,
+  OP_CONTRAST, OP_BRIGHTNESS, OP_COLOR_OKLAB, OP_ALPHA, OP_RGBA_GAIN, OP_TEXTURE_SCALE,
   OP_MODULATE, OP_SMEAR, OP_VIGNETTE, OP_MATTE, OP_LUMA_TO_ALPHA, OP_COLOR_RAMP, OP_COLOR_KEY,
+  OP_GENERATOR, OP_KALEIDOSCOPE, OP_TONES,
 } from './effect-compiler';
 
 // ---------------------------------------------------------------------------
@@ -212,12 +213,17 @@ out vec4 fragColor;
 #define OP_CONTRAST    ${OP_CONTRAST}
 #define OP_BRIGHTNESS  ${OP_BRIGHTNESS}
 #define OP_COLOR_OKLAB ${OP_COLOR_OKLAB}
+#define OP_RGBA_GAIN ${OP_RGBA_GAIN}
+#define OP_TEXTURE_SCALE ${OP_TEXTURE_SCALE}
 #define OP_ALPHA       ${OP_ALPHA}
 #define OP_MODULATE    ${OP_MODULATE}
 #define OP_SMEAR       ${OP_SMEAR}
 #define OP_VIGNETTE    ${OP_VIGNETTE}
 #define OP_LUMA_TO_ALPHA ${OP_LUMA_TO_ALPHA}
 #define OP_COLOR_KEY   ${OP_COLOR_KEY}
+#define OP_GENERATOR   ${OP_GENERATOR}
+#define OP_KALEIDOSCOPE ${OP_KALEIDOSCOPE}
+#define OP_TONES       ${OP_TONES}
 #define OP_COLOR_RAMP  ${OP_COLOR_RAMP}
 #define OP_MATTE       ${OP_MATTE}
 
@@ -249,6 +255,73 @@ vec2 pdJit(vec2 fc, float k, vec2 amp) {
 }
 
 float pdLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+highp float generatorHash(highp vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1099, 0.1379));
+  p += dot(p, p.yzx + 19.19);
+  return fract((p.x + p.y) * p.z);
+}
+
+float valueNoise(highp vec3 p) {
+  highp vec3 cell = floor(p);
+  vec3 f = fract(p);
+  vec3 w = f * f * (3.0 - 2.0 * f);
+  float lo = mix(
+    mix(generatorHash(cell), generatorHash(cell + vec3(1, 0, 0)), w.x),
+    mix(generatorHash(cell + vec3(0, 1, 0)), generatorHash(cell + vec3(1, 1, 0)), w.x), w.y);
+  float hi = mix(
+    mix(generatorHash(cell + vec3(0, 0, 1)), generatorHash(cell + vec3(1, 0, 1)), w.x),
+    mix(generatorHash(cell + vec3(0, 1, 1)), generatorHash(cell + vec3(1, 1, 1)), w.x), w.y);
+  return mix(lo, hi, w.z);
+}
+
+// The generator and its parameters are per tile, so every smear tap can sample
+// the same source at its own coordinate just as it would a loaded texture.
+vec4 sampleTile(int texIdx, vec2 uv, int generator, highp vec4 settings) {
+  const float TAU = 6.28318530718;
+  highp float phase = settings.y * settings.w;
+  if (generator == 1) {
+    float value = valueNoise(vec3(uv * max(abs(settings.x), 0.001), phase));
+    return vec4(vec3(value), 1.0);
+  }
+  if (generator == 2) {
+    highp float wave = TAU * fract(uv.x * settings.x + phase);
+    vec3 channel = wave + vec3(-settings.z, 0.0, settings.z) * TAU;
+    return vec4(0.5 + 0.5 * sin(channel), 1.0);
+  }
+  if (generator == 3) {
+    vec2 p = uv - 0.5;
+    float angle = dot(p, p) > 0.0 ? atan(p.y, p.x) : 0.0;
+    float stepAngle = TAU / max(round(settings.x), 3.0);
+    float distance = length(p) * cos(mod(angle + 0.5 * stepAngle, stepAngle) - 0.5 * stepAngle);
+    float edge = max(settings.z, 0.5 * fwidth(distance));
+    vec4 shade = sampleAny(texIdx, vec2(0.5));
+    return vec4(shade.rgb, 1.0 - smoothstep(settings.y - edge, settings.y + edge + 0.0001, distance));
+  }
+  if (generator == 4) {
+    highp vec2 point = uv * max(abs(settings.x), 0.001);
+    highp vec2 cell = floor(point);
+    vec2 local = fract(point);
+    float nearest = 4.0, shade = 0.0;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec2 neighbor = vec2(float(x), float(y));
+        highp vec2 id = cell + neighbor;
+        vec2 seed = vec2(generatorHash(vec3(id, 1)), generatorHash(vec3(id, 2)));
+        vec2 site = 0.5 + 0.35 * sin(TAU * (seed + fract(phase)));
+        vec2 delta = neighbor + site - local;
+        float distance = dot(delta, delta);
+        if (distance < nearest) {
+          nearest = distance;
+          shade = generatorHash(vec3(id, 3));
+        }
+      }
+    }
+    return vec4(vec3(shade * (1.0 - 0.35 * min(sqrt(nearest), 1.0))), 1.0);
+  }
+  if (generator == 5) return vec4(uv, 0.5 + 0.5 * sin(TAU * fract(phase)), 1.0);
+  return sampleAny(texIdx, uv);
+}
 
 // Per-(fragment,tap) offset uniformly within a disc, scaled per-axis by amp (amp.y
 // already carries the aspect → a screen-disc, no corner bias). The random angle
@@ -293,7 +366,7 @@ vec4 pdMed9(vec4 v0, vec4 v1, vec4 v2, vec4 v3, vec4 v4, vec4 v5, vec4 v6, vec4 
 // Taps (9): linear = (t-4)·step, t=0..8; circular = centre + step rotated in 45°
 // steps. Each tap wraps within the confine window [winOff, winOff+winSize] so a
 // smear never pulls cropped-off / un-rendered texels. Modes 0..18 per .smearop.
-vec4 smearSample(vec2 uv, vec4 a, vec4 b, vec2 winOff, vec2 winSize) {
+vec4 smearSample(vec2 uv, vec4 a, vec4 b, vec2 winOff, vec2 winSize, int generator, highp vec4 settings) {
   int texIdx = int(a.y);
   vec2 v = a.zw;
   float jf = b.x;
@@ -323,7 +396,7 @@ vec4 smearSample(vec2 uv, vec4 a, vec4 b, vec2 winOff, vec2 winSize) {
   vec4 tp[9];
   for (int t = 0; t < 9; ++t) {
     vec2 p = uv + off[t] + (jit ? pdJitDisc(fc, float(t), jitAmp) : vec2(0.0));
-    vec4 s = sampleAny(texIdx, winOff + ws * fract((p - winOff) / ws));
+    vec4 s = sampleTile(texIdx, winOff + ws * fract((p - winOff) / ws), generator, settings);
     if (fbo) s.rgb /= max(s.a, 1e-4);
     tp[t] = s;
   }
@@ -405,7 +478,7 @@ vec4 smearSample(vec2 uv, vec4 a, vec4 b, vec2 winOff, vec2 winSize) {
     aSum   += tp[t].a * w;
   }
   vec3 blur = rgbSum / max(aSum, 1e-4);
-  vec4 c0 = sampleAny(texIdx, winOff + ws * fract((uv - winOff) / ws));  // clean (unjittered) centre
+  vec4 c0 = sampleTile(texIdx, winOff + ws * fract((uv - winOff) / ws), generator, settings);
   if (fbo) c0.rgb /= max(c0.a, 1e-4);
   return vec4(c0.rgb + k * (c0.rgb - blur), c0.a);
 }
@@ -458,6 +531,8 @@ void main() {
   vec2 uv = v_local;
   vec4 color = vec4(0.0);
   bool discarded = false;
+  int generator = 0;
+  highp vec4 generatorSettings = vec4(0.0);
   // Smear confine window (texture UV): the visible sampled region. OP_WRAP fills
   // it. A smear must not read outside what's actually shown — for a cover/crop
   // source the off-window texels are the cropped-off overflow, which a .render()
@@ -487,6 +562,12 @@ void main() {
       if (a.z < 0.5 && (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) {
         discarded = true;
       }
+    } else if (kind == OP_KALEIDOSCOPE) {
+      vec2 p = uv - 0.5;
+      float sector = 6.28318530718 / a.y;
+      float angle = dot(p, p) > 0.0 ? atan(p.y, p.x) : 0.0;
+      float folded = abs(mod(angle + 0.5 * sector, sector) - 0.5 * sector);
+      uv = 0.5 + length(p) * vec2(cos(folded), sin(folded));
     } else if (kind == OP_PIXELATE) {
       // a.yz = pixUVStep, a.w = clampMode (1 = clamp upper bound for non-tile)
       vec2 step = a.yz;
@@ -499,8 +580,9 @@ void main() {
       // size, carried from the vertex). This is where "local space" becomes
       // "source space" — everything before this ran in the cell's [0,1] frame.
       warpLocal = uv;
+      if (b.z > 0.0 && any(notEqual(b.zw, vec2(1.0)))) uv = fract(uv * b.zw);
       uv = v_uvOffset + uv * v_uvSize;
-      // a.yz = cropOff, a.w/b.x = cropSize.x/y, b.y = tileMode (1 = wrap within crop subregion)
+      // a.yz = cropOff, a.w/b.x = cropSize.x/y, b.y = tileMode, b.zw = repeat counts.
       if (b.y > 0.5) {
         vec2 cropOff = a.yz;
         vec2 cropSize = vec2(a.w, b.x);
@@ -517,7 +599,7 @@ void main() {
     } else if (kind == OP_MODULATE) {
       // UV displacement driven by a modulator texture (always an FBO: y-up texels).
       // a.y = texIdx, a.z = amt, a.w = space (0 uv / 1 tile / 2 screen)
-      // b.xy = lookup scale (auto-sizing sub-viewport). b.z/b.w = reserved (0).
+      // b.xy = lookup scale (auto-sizing sub-viewport). b.z = modulation mode.
       // The working coord is cell-local (y-down) for EVERY consumer kind — element
       // or FBO — because the crop/FBO map is deferred to OP_WRAP, so the modulator
       // lookup mirror and the displacement sign are unconditional.
@@ -538,15 +620,40 @@ void main() {
       // Centred displacement: mid-grey = no move (0.5 bias fixed by design);
       // alpha-weighted so empty FBO regions displace nothing. Green > 0.5
       // displaces visually downward (+local.y in the y-down working frame).
-      uv += (m.rg - 0.5) * a.z * m.a;
+      vec2 amount = (m.rg - 0.5) * a.z * m.a;
+      if (b.z > 0.0) amount = (m.rg / max(m.a, 0.0001) - 0.5) * a.z * m.a;
+      if (b.z == 1.0) {
+        uv = 0.5 + (uv - 0.5) * exp2(clamp(-amount, -8.0, 8.0));
+      } else if (b.z == 2.0) {
+        float angle = amount.x * 6.28318530718;
+        float c = cos(angle), s = sin(angle);
+        uv = 0.5 + mat2(c, -s, s, c) * (uv - 0.5);
+      } else if (b.z == 3.0) {
+        vec2 cells = exp2(clamp(abs(amount) * 6.0, 0.0, 8.0));
+        uv = mix(uv, (floor(uv * cells) + 0.5) / cells, clamp(abs(amount) * 2.0, 0.0, 1.0));
+      } else if (b.z == 4.0) {
+        vec2 zoom = b.w + a.z * m.rg;
+        zoom = mix(-max(abs(zoom), 0.0001), max(abs(zoom), 0.0001), step(0.0, zoom));
+        uv = 0.5 + (uv - 0.5) / zoom;
+      } else {
+        uv += amount;
+      }
+    } else if (kind == OP_TEXTURE_SCALE) {
+      vec2 size = max(smearWinSize, vec2(0.0001));
+      vec2 local = (uv - smearWinOff) / size;
+      local = 0.5 + (local - 0.5) * a.yz;
+      uv = smearWinOff + size * (a.w > 0.5 ? local : fract(local));
+    } else if (kind == OP_GENERATOR) {
+      generator = int(a.y);
+      generatorSettings = vec4(a.zw, b.xy);
     } else if (kind == OP_SAMPLE) {
       // a.z = source-is-FBO: FBO content is premultiplied, un-premultiply to straight.
-      color = sampleAny(int(a.y), uv);
+      color = sampleTile(int(a.y), uv, generator, generatorSettings);
       if (a.z > 0.5) color.rgb /= max(color.a, 1e-4);
     } else if (kind == OP_SMEAR) {
       // Multi-tap resample (line/ring, any reducer). a/b carry the whole packing;
       // taps wrap within the confine window set by OP_WRAP.
-      color = smearSample(uv, a, b, smearWinOff, smearWinSize);
+      color = smearSample(uv, a, b, smearWinOff, smearWinSize, generator, generatorSettings);
     } else if (kind == OP_CONTRAST) {
       // Contrast centred at 0.5.
       color.rgb = (color.rgb - 0.5) * a.y + 0.5;
@@ -572,6 +679,22 @@ void main() {
                       sinA * lab.yz.x + cosA * lab.yz.y);
       }
       color.rgb = linear_to_srgb(oklab_to_linear_rgb(lab));
+    } else if (kind == OP_TONES) {
+      if (a.y == 0.0) {
+        float gamma = max(0.01, a.w);
+        float steps = a.z - 1.0;
+        vec3 bins = round(pow(clamp(color.rgb, 0.0, 1.0), vec3(gamma)) * steps) / steps;
+        color.rgb = pow(bins, vec3(1.0 / gamma));
+      } else if (a.y == 1.0) {
+        float brightness = pdLum(color.rgb);
+        color.rgb = vec3(a.w > 0.0 ? smoothstep(a.z - a.w, a.z + a.w, brightness) : step(a.z, brightness));
+      } else {
+        int channel = int(a.z);
+        color.rgb = vec3(channel >= 0 && channel <= 3 ? color[channel] : pdLum(color.rgb));
+        if (channel == 3) color.a = 1.0;
+      }
+    } else if (kind == OP_RGBA_GAIN) {
+      color *= vec4(a.yzw, b.x);
     } else if (kind == OP_LUMA_TO_ALPHA) {
       float luma = clamp(pdLum(color.rgb), 0.0, 1.0);
       color.a *= a.y > 0.5 ? luma : 1.0 - luma;
@@ -839,6 +962,14 @@ interface DrawCommand {
   tintStrength: number;
   barrel:       number;
   vignette:     number;
+  generator?: TileParams['generator'];
+  textureRepeat?: TileParams['textureRepeat'];
+  modMode?: TileParams['modMode'];
+  modOffset?: TileParams['modOffset'];
+  kaleidoscope?: TileParams['kaleidoscope'];
+  tones?: TileParams['tones'];
+  rgbaGain?: TileParams['rgbaGain'];
+  textureScale?: TileParams['textureScale'];
   cropOffX:     number;
   cropOffY:     number;
   cropSizeX:    number;
@@ -1493,7 +1624,10 @@ export class WebGLRenderer implements Renderer {
         vignette:     p.vignette     ?? 0,
         cropOffX: 0, cropOffY: 0, cropSizeX: 1, cropSizeY: 1,
         tileMode:     0,
-        modTexture, modAmt, modSpace,
+        modTexture, modAmt, modSpace, modMode: p.modMode, modOffset: p.modOffset,
+        generator: p.generator, textureRepeat: p.textureRepeat, kaleidoscope: p.kaleidoscope, tones: p.tones,
+        rgbaGain: p.rgbaGain,
+        textureScale: p.textureScale,
         modUVScaleX, modUVScaleY,
         matteTexture, matteAmt, matteSpace,
         matteUVScaleX, matteUVScaleY,
@@ -1563,7 +1697,10 @@ export class WebGLRenderer implements Renderer {
       vignette:     p.vignette     ?? 0,
       cropOffX, cropOffY, cropSizeX, cropSizeY,
       tileMode:     (p.fit === 'tile' || p.fit === 'tilecenter') ? 1 : 0,
-      modTexture, modAmt, modSpace,
+      modTexture, modAmt, modSpace, modMode: p.modMode, modOffset: p.modOffset,
+      generator: p.generator, textureRepeat: p.textureRepeat, kaleidoscope: p.kaleidoscope, tones: p.tones,
+      rgbaGain: p.rgbaGain,
+      textureScale: p.textureScale,
       modUVScaleX, modUVScaleY,
       matteTexture, matteAmt, matteSpace,
       matteUVScaleX, matteUVScaleY,
@@ -1677,6 +1814,14 @@ export class WebGLRenderer implements Renderer {
         tintStrength: cmd.tintStrength,
         barrel:       cmd.barrel,
         vignette:     cmd.vignette,
+        generator:    cmd.generator,
+        textureRepeat: cmd.textureRepeat,
+        modMode:      cmd.modMode,
+        modOffset:    cmd.modOffset,
+        kaleidoscope: cmd.kaleidoscope,
+        tones:        cmd.tones,
+        rgbaGain:     cmd.rgbaGain,
+        textureScale: cmd.textureScale,
         cropOffX:     cmd.cropOffX,
         cropOffY:     cmd.cropOffY,
         cropSizeX:    cmd.cropSizeX,

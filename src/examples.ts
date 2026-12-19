@@ -1,4 +1,6 @@
-export type ExampleName = "rgb" | "space_tv" | "canalslices" | "ducks" | "picodevil" | "colour grids (flashing)";
+import { hydraExample } from "./hydra-import";
+
+export type ExampleName = "rgb" | "space_tv" | "canalslices" | "ducks" | "picodevil" | "colour grids (flashing)" | "Procedural Feedback" | "Hydra Feedback";
 
 export interface Example {
   name: ExampleName;
@@ -12,6 +14,21 @@ export interface Example {
 }
 
 export const examples: Example[] = [
+  { name: "Hydra Feedback", code: hydraExample },
+  {
+    name: "Procedural Feedback",
+    code: `Hcells: shape(8, 0.32, 0.09, "#ef6940 #ed9e4c #df4862")
+  .scale(0.88)
+
+Htrail: stack(
+  s('cells').tileTexture(2, 2)
+    .modulate(noise(6, 0.35), 0.035).render()
+    .modulate(oscillator(3, 0.5), -0.6, 'scale'),
+  s('prev').alpha(0.57).blend('add')
+)
+
+$: s('trail').scale(0.92)`,
+  },
   {
     name: "rgb",
     media: ["rgb1", "rgb2", "rgb3"],

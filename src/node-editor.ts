@@ -24,6 +24,7 @@ import { nodeChoiceField, type SelectChoice } from "./node-choice-field";
 import { phosphorIcon } from "./icons";
 import { layoutNodes, type LayoutCard } from "./node-layout";
 import type { NodeProject, OutputCycle } from "./node-session";
+import { hydraExample, importHydra } from "./hydra-import";
 
 export interface GraphView { x: number; y: number; zoom: number; previews: string[] }
 interface Options {
@@ -39,6 +40,7 @@ interface Options {
     create(): void;
     save(): void;
     load(): void;
+    importHydra?(graph: Graph): void;
     getCycle(): OutputCycle | undefined;
     setCycle(cycle: OutputCycle): void;
   };
@@ -402,8 +404,10 @@ export class NodeEditor {
     this.projectError.setAttribute("role", "alert");
     const top = element("div", "nd-toolbar");
     const projects = options.projects;
+    const projectActions: [string, () => void][] = projects ? [["Save Tab", projects.save], ["Import Tab", projects.load]] : [];
+    if (projects?.importHydra) projectActions.push(["Import Hydra Code", () => this.openHydraImport()]);
     const brand = projects
-      ? this.projectMenu("NodesDevil", "", [["Save Tab", projects.save], ["Import Tab", projects.load]])
+      ? this.projectMenu("NodesDevil", "", projectActions)
       : element("strong", "nd-brand", "NodesDevil");
     brand.classList.add("nd-brand");
     const add = iconButton("plus", "Add Node", () => this.openMenu({ x: 26, y: 22 }));
@@ -454,7 +458,7 @@ export class NodeEditor {
     top.append(editing, projectControls, playback, this.projectError);
     const navigation = element("div", "nd-navigation");
     navigation.append(iconButton("minus", "Zoom out", () => this.centerZoom(1 / 1.2)), this.zoomLabel,
-      iconButton("plus", "Zoom in", () => this.centerZoom(1.2)), iconButton("frame-corners", "Frame All", () => this.fit()),
+      iconButton("plus", "Zoom in", () => this.centerZoom(1.2)), iconButton("frame-corners", "Frame All", () => this.frameAll()),
       this.undoButton, this.redoButton);
     this.viewport.append(this.wires, this.world, this.selectionBox, this.ghost, this.insertHint, navigation, this.menu);
     host.append(top, this.viewport);
@@ -660,6 +664,47 @@ export class NodeEditor {
     });
   }
 
+  private openHydraImport() {
+    const dialog = element("dialog", "nd-project-close-dialog nd-hydra-import");
+    const title = element("h2", "", "Import Hydra Code");
+    title.id = "nd-hydra-import-title";
+    dialog.setAttribute("aria-labelledby", title.id);
+    const field = element("textarea", "nd-field nd-hydra-code");
+    field.setAttribute("aria-label", "Hydra code");
+    field.placeholder = "Paste Hydra code here";
+    field.spellcheck = false;
+    field.maxLength = 32_000;
+    field.rows = 10;
+    const error = element("p", "nd-hydra-error");
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    const actions = element("div", "nd-project-close-actions");
+    const dismiss = () => dialog.close();
+    const example = button("Load Example", () => {
+      field.value = hydraExample;
+      error.hidden = true;
+      field.focus();
+    });
+    const importButton = button("Import as Nodes", () => {
+      let graph: Graph;
+      try { graph = importHydra(field.value); }
+      catch (cause) {
+        error.hidden = false;
+        error.textContent = cause instanceof Error ? cause.message : String(cause);
+        return;
+      }
+      dismiss();
+      this.options.projects?.importHydra?.(graph);
+    });
+    actions.append(example, button("Cancel", dismiss), importButton);
+    dialog.append(title, element("p", "", "Import one Hydra output chain into a new tab. Some effects use the closest NodesDevil equivalent."),
+      field, error, actions);
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    this.host.append(dialog);
+    dialog.showModal();
+    field.focus();
+  }
+
   clearOutput() {
     this.applied = undefined;
     this.appliedView = undefined;
@@ -774,7 +819,7 @@ export class NodeEditor {
     this.setVariablesOpen(false);
     this.selectNodes();
     this.change(graph);
-    this.fit();
+    this.frameAll();
     if (run) this.run(graph, true);
   }
 
@@ -1775,7 +1820,7 @@ export class NodeEditor {
     this.save();
   }
 
-  private fit() {
+  frameAll() {
     if (!this.graph.nodes.length) return;
     const left = Math.min(...this.graph.nodes.map(node => node.x));
     const top = Math.min(...this.graph.nodes.map(node => node.y));

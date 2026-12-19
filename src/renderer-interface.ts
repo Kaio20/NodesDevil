@@ -1,5 +1,6 @@
 import type { Gradient } from './gradient';
 import type { PixelExpression, PixelRaster, PixelSample } from './pixel-field';
+import type { GeneratorKind } from './procedural-pattern';
 
 export const fitModes = ["cover", "contain", "fill", "none", "tile", "tilecenter"] as const;
 export type FitMode = typeof fitModes[number];
@@ -101,6 +102,12 @@ export interface TileParams {
    *  transparent with the inscribed ellipse untouched, higher eats inward,
    *  negative fades the centre out and leaves the corners. */
   vignette: number;
+  generator?: { kind: GeneratorKind; parameters: readonly [number, number, number]; time: number };
+  textureRepeat?: readonly [number, number];
+  kaleidoscope?: number;
+  tones?: { mode: 'posterize' | 'threshold' | 'channel'; value: number; secondary: number };
+  rgbaGain?: readonly [number, number, number, number];
+  textureScale?: readonly [number, number];
   /** Signed smear radius in screen px (9-tap). **Sign = tap shape**: > 0 linear (a
    *  directional line), < 0 circular (a rotated ring — `.dilate`/`.erode`), 0 =
    *  jitter-only. `|value|` is the radius; `smearAngle` is the line direction / ring
@@ -120,6 +127,8 @@ export interface TileParams {
   modSrc?: string;
   /** Modulate displacement amount in source-crop UV units. */
   modAmt?: number;
+  modMode?: 'displace' | 'scale' | 'rotate' | 'pixelate' | 'hydraScale';
+  modOffset?: number;
   /** Where the modulator is sampled: working UV (default), tile-local 0..1, or canvas space. */
   modSpace?: 'uv' | 'tile' | 'screen';
   /** Name of the FBO whose luminance keys this tile's alpha (`.matte`). */

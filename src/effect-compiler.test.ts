@@ -4,6 +4,7 @@ import {
   OP_SAMPLE, OP_BARREL, OP_PIXELATE, OP_WRAP,
   OP_CONTRAST, OP_BRIGHTNESS, OP_COLOR_OKLAB, OP_ALPHA,
   OP_MODULATE, OP_SMEAR, OP_VIGNETTE, OP_MATTE, OP_LUMA_TO_ALPHA, OP_COLOR_RAMP, OP_COLOR_KEY,
+  OP_GENERATOR, OP_KALEIDOSCOPE, OP_TONES, OP_RGBA_GAIN, OP_TEXTURE_SCALE,
   OP_FLOATS, MAX_OPS,
   vignetteBand,
   type EffectInputs,
@@ -210,6 +211,11 @@ describe("effect-compiler", () => {
         tintHue: 0.3, tintStrength: 0.6,
         barrel: 0.2,
         vignette: 1,
+        generator: { kind: "noise", parameters: [6, 0.4, 0], time: 2 },
+        kaleidoscope: 6,
+        tones: { mode: "posterize", value: 4, secondary: 1 },
+        rgbaGain: [2, 0.3, 0, 1],
+        textureScale: [0.25, 0.5],
         lumaToAlpha: "white",
         colorKey: { rgb: [0, 1, 0], tolerance: 0.25 },
         rampTexIndex: 4,
@@ -224,8 +230,8 @@ describe("effect-compiler", () => {
       const ops = compile(e);
       const ks = kinds(ops);
       expect(ks).toEqual([
-        OP_BARREL, OP_MODULATE, OP_PIXELATE, OP_WRAP, OP_SAMPLE,
-        OP_BRIGHTNESS, OP_CONTRAST, OP_COLOR_OKLAB, OP_LUMA_TO_ALPHA, OP_COLOR_KEY, OP_COLOR_RAMP, OP_MATTE, OP_VIGNETTE, OP_ALPHA,
+        OP_BARREL, OP_MODULATE, OP_KALEIDOSCOPE, OP_PIXELATE, OP_WRAP, OP_TEXTURE_SCALE, OP_GENERATOR, OP_SAMPLE,
+        OP_BRIGHTNESS, OP_CONTRAST, OP_COLOR_OKLAB, OP_TONES, OP_RGBA_GAIN, OP_LUMA_TO_ALPHA, OP_COLOR_KEY, OP_COLOR_RAMP, OP_MATTE, OP_VIGNETTE, OP_ALPHA,
       ]);
       const keyOffset = ks.indexOf(OP_COLOR_KEY) * OP_FLOATS;
       expect(Array.from(ops.slice(keyOffset + 1, keyOffset + 5))).toEqual([0, 1, 0, 0.25]);

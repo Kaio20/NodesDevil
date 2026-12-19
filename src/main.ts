@@ -686,6 +686,14 @@ const nodeEditor = new NodeEditor(nodeHost, {
   },
   projects: {
     select: selectProject, close: closeProject, create: () => addProject(untitledProject()), save: saveProject, load: importTab,
+    importHydra: graph => {
+      const project = newProject("Hydra Import");
+      project.draft = graph;
+      project.dirty = true;
+      project.view.previews = [];
+      addProject(project);
+      nodeEditor.frameAll();
+    },
     getCycle: () => session.outputCycle, setCycle: setOutputCycle,
   },
   openReference: entry => sidebarControls.openReference(entry),

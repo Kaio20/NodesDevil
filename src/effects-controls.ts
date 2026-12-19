@@ -6,7 +6,7 @@ import { Pattern, reify } from "@strudel/core";
 import { createMixParam } from "./create-mix-param";
 import { nextAutoModName, nextAutoRenderName, registerAutoHidden } from "./pattern-registry";
 import { fieldsToBakeBefore, splitEffects } from "./effect-fields";
-import { DEFAULT_COLOR_KEY_TOLERANCE } from "./renderer-interface";
+import { DEFAULT_COLOR_KEY_TOLERANCE, type TileParams } from "./renderer-interface";
 
 const PatternProto = Pattern.prototype as any;
 
@@ -438,7 +438,63 @@ export function normModSpace(space: unknown): 'uv' | 'tile' | 'screen' {
 // name minted by .modulate; there is no user-facing string form.
 const _modSrc = createMixParam("modSrc");
 const _modAmt = createMixParam("modAmt");
+const _modOffset = createMixParam("modOffset");
 const _modSpace = createMixParam("modSpace");
+const _textureRepeat = createMixParam("textureRepeat");
+const _textureScale = createMixParam("textureScale");
+const _kaleidoscope = createMixParam("kaleidoscope");
+const _tones = createMixParam("tones");
+const _rgbaGain = createMixParam("rgbaGain");
+
+/** Multiply the red, green, blue and alpha channels independently. */
+PatternProto.rgbaGain = function (red: unknown = 1, green: unknown = 1, blue: unknown = 1, alpha: unknown = 1) {
+  const gain = reify(red).withValue((r: unknown) => (g: unknown) => (b: unknown) => (a: unknown) =>
+    [r, g, b, a].map(value => Number.isFinite(Number(value)) ? Number(value) : 1))
+    .appBoth(reify(green)).appBoth(reify(blue)).appBoth(reify(alpha));
+  return _rgbaGain(gain, this);
+};
+
+/** Reflect the image into radial segments around its center. */
+PatternProto.kaleidoscope = function (segments: unknown = 6) {
+  return _kaleidoscope(segments, this);
+};
+
+function tones(mode: NonNullable<TileParams['tones']>['mode'], control: unknown, secondary: unknown) {
+  return reify(control).withValue((value: unknown) => (other: unknown) => ({
+    mode, value: Number(value), secondary: Number(other),
+  })).appBoth(reify(secondary));
+}
+
+/** Quantize each color channel to a set number of levels. Gamma adjusts their spacing. */
+PatternProto.posterize = function (levels: unknown = 4, gamma: unknown = 1) {
+  return _tones(tones('posterize', levels, gamma), this);
+};
+
+/** Convert brightness to black or white at the given level. Softness blends the transition. */
+PatternProto.threshold = function (level: unknown = 0.5, softness: unknown = 0.05) {
+  return _tones(tones('threshold', level, softness), this);
+};
+
+/** Display red, green, blue, alpha, or luminance as a grayscale image. */
+PatternProto.imageChannel = function (channel: string = 'luminance') {
+  const index = ['red', 'green', 'blue', 'alpha', 'luminance'].indexOf(channel);
+  return _tones(tones('channel', index, 0), this);
+};
+
+/** Repeat the image across the specified number of columns and rows. */
+PatternProto.tileTexture = function (x: unknown = 2, y: unknown = 2) {
+  const count = (value: unknown) => Math.min(64, Math.max(1, Math.round(Number(value)) || 1));
+  const counts = reify(x).withValue((columns: unknown) => (rows: unknown) => [count(columns), count(rows)])
+    .appBoth(reify(y));
+  return _textureRepeat(counts, this);
+};
+
+/** Scale sample coordinates around the texture center, keeping the image full-size. */
+PatternProto.textureScale = function (x: unknown = 1, y: unknown = 1) {
+  const scale = reify(x).withValue((horizontal: unknown) => (vertical: unknown) => [Number(horizontal), Number(vertical)])
+    .appBoth(reify(y));
+  return _textureScale(scale, this);
+};
 
 /**
  * Validation only — every valid argument takes the auto-FBO path. Throws the
@@ -481,11 +537,12 @@ function assertScreenPattern(src: any, fnName: string): void {
  * // audio-driven feedback warp
  * $: s("clip.mp4").modulate(s("prev"), fft.bass)
  */
-PatternProto.modulate = function (src: any, amt: any = 0.1) {
+PatternProto.modulate = function (src: any, amt: any = 0.1, mode: TileParams['modMode'] = 'displace', offset: unknown = 1) {
   assertScreenPattern(src, 'modulate');
   const name = nextAutoModName();
   registerAutoHidden(name, src);
-  return _modAmt(amt, _modSrc(name, this));
+  const modulated = _modAmt(amt, _modSrc(name, this)).withValue((event: Record<string, unknown>) => ({ ...event, modMode: mode }));
+  return mode === 'hydraScale' ? _modOffset(offset, modulated) : modulated;
 };
 
 /**

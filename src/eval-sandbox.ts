@@ -42,6 +42,7 @@ import { image } from "./image-pattern";
 import { text } from "./text-pattern";
 import { qr } from "./qr-pattern";
 import { vignette } from "./vignette-pattern";
+import { gradient, noise, oscillator, shape, voronoi } from "./procedural-pattern";
 import { screen, s } from "./screen-pattern";
 import { stackN } from "./grid-stack";
 import { index, indexCycle, indexWith, indexCycleWith } from "./index-patterns";
@@ -129,7 +130,7 @@ export function getPatternGlobals(): Record<string, unknown> {
   return {
     ...buildMethodGlobals(),
     mini,
-    color, video, image, text, qr, vignette, screen, s,
+    color, video, image, text, qr, vignette, noise, oscillator, shape, voronoi, gradient, screen, s,
     stackN, index, indexCycle, indexWith, indexCycleWith,
     stack, cat, slowcat, fastcat, sequence, seq, arrange, slowcatPrime, polymeter,
     stepcat, stackLeft, stackRight, stackCentre, stackBy,

@@ -1,5 +1,6 @@
 import type { ExampleName } from "./examples";
 import { makeNode, type Graph, type GraphNode, type Literal, type NodeKind } from "./node-graph";
+import { hydraExample, importHydra } from "./hydra-import";
 
 export function createExampleGraph(name: ExampleName): Graph {
   const graph: Graph = { nodes: [], edges: [], variables: [] };
@@ -24,6 +25,27 @@ export function createExampleGraph(name: ExampleName): Graph {
   const output = (column: number, row: number, source: GraphNode) => image("output", column, row, source);
 
   switch (name) {
+    case "Hydra Feedback": return importHydra(hydraExample);
+    case "Procedural Feedback": {
+      const palette = add("color", 0, 0, {
+        mode: "pattern", inputCount: 3,
+        "color-1": { hex: "#ef6940", alpha: 1 },
+        "color-2": { hex: "#ed9e4c", alpha: 1 },
+        "color-3": { hex: "#df4862", alpha: 1 },
+      });
+      const shape = add("shape", 1, 0, { sides: 8, radius: 0.32, softness: 0.09 }, { color: palette });
+      const smaller = image("scale", 2, 0, shape, { value: 0.88 });
+      const tiles = image("tileTexture", 3, 0, smaller, { columns: 2, rows: 2 });
+      const noise = add("noise", 3, 1, { scale: 6, speed: 0.35 });
+      const displaced = add("modulate", 4, 0, { value: 0.035 }, { image: tiles, texture: noise });
+      const waves = add("oscillator", 4, 1, { frequency: 3, speed: 0.5 });
+      const warped = add("modulate", 5, 0, { mode: "scale", value: -0.6 }, { image: displaced, texture: waves });
+      const previous = add("previousFrame", 4, 2);
+      const trail = image("alpha", 5, 2, previous, { value: 0.57 });
+      const blend = add("blend", 6, 0, { mode: "add" }, { image: warped, second: trail });
+      output(8, 0, image("scale", 7, 0, blend, { value: 0.92 }));
+      break;
+    }
     case "rgb": {
       const rgb = media(0, 0, "<rgb1 rgb2 rgb3>");
       const opacity = image("alpha", 1, 0, rgb, { value: 1 });

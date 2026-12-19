@@ -133,6 +133,7 @@ function buildReferenceData(root: string): RefCategory[] {
     ["Sources", "src/qr-pattern.ts"],
     ["Sources", "src/vignette-pattern.ts"],
     ["Sources", "src/screen-pattern.ts"],
+    ["Sources", "src/procedural-pattern.ts"],
     ["Effects", "src/effects-controls.ts"],
     ["Controls", "src/visual-controls.ts"],
     ["Interpolation", "src/pattern-extensions.ts"],

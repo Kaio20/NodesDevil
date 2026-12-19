@@ -771,6 +771,11 @@ export class FrameRenderer {
       // premultiplied luminance .matte() reads back is then exactly that alpha —
       // and because it recolours cleanly with .tint().
       source = { kind: 'color', r: 1, g: 1, b: 1 };
+    } else if (ev._type === 'procedural') {
+      const { hex, alpha: shadeAlpha } = ev.shade;
+      const [r, g, b] = rgbFromHex(hex);
+      source = { kind: 'color', r, g, b };
+      alpha *= shadeAlpha;
     } else {
       warn(`screen ${screenIndex} event ${eventIndex}: unknown _type "${ev._type}"`);
       return null;
@@ -787,7 +792,8 @@ export class FrameRenderer {
       cropy: ev.cropy ?? 0.5,
       cropw: ev.cropw ?? 1,
       croph: ev.croph ?? 1,
-      fit: ev.objectfit ?? (ev._type === 'text' ? 'none' : ev._type === 'qr' ? 'contain' : ev._type === 'gradient' ? 'fill' : 'cover'),
+      fit: ev.objectfit ?? (ev._type === 'text' ? 'none' : ev._type === 'qr' ? 'contain'
+        : ev._type === 'gradient' || ev._type === 'procedural' ? 'fill' : 'cover'),
       alpha,
       opacityFieldSrc: ev.opacityFieldSrc,
       blend: ev.blend !== undefined ? String(ev.blend) : 'source-over',
@@ -808,6 +814,12 @@ export class FrameRenderer {
       tintStrength:  ev.tintStrength  !== undefined ? Number(ev.tintStrength)  : 0,
       barrel:        ev.barrel        !== undefined ? Number(ev.barrel)        : 0,
       vignette:      ev.vignette      !== undefined ? Number(ev.vignette)      : 0,
+      generator: ev._type === 'procedural' ? { ...ev.generator, time: t } : undefined,
+      textureRepeat: ev.textureRepeat,
+      rgbaGain: ev.rgbaGain,
+      textureScale: ev.textureScale,
+      kaleidoscope: ev.kaleidoscope,
+      tones: ev.tones,
       // Signed: sign selects the tap shape (+ linear line, − circular ring), so
       // NOT abs'd — the shape is meaningful, unlike a bare directional smear where
       // sign was redundant with `angle`.
@@ -821,6 +833,8 @@ export class FrameRenderer {
       smearMode:   smearModeCode(ev.smearMode),
       modSrc,
       modAmt,
+      modMode: ev.modMode,
+      modOffset: ev.modOffset,
       modSpace:      ev.modSpace      !== undefined ? normModSpace(ev.modSpace) : undefined,
       matteSrc,
       matteAmt,

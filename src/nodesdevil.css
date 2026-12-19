@@ -138,6 +138,10 @@
 .nd-project-close-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .nd-project-close-dialog h2 { font-size: 15px; overflow-wrap: anywhere; }
 .nd-project-close-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 16px; }
+.nd-hydra-import { width: min(620px, calc(100vw - 32px)); max-width: none; }
+.nd-hydra-import p { margin: 8px 0; }
+.nd-hydra-code { display: block; width: 100%; resize: vertical; font-family: monospace; }
+.nd-hydra-error { overflow-wrap: anywhere; }
 .nd-project-menu { position: relative; flex: none; }
 .nd-project-menu > summary { display: flex; gap: 4px; align-items: center; list-style: none; }
 .nd-project-menu > summary::-webkit-details-marker { display: none; }

@@ -62,6 +62,12 @@ Under **Expressions** in **Add Node**, choose **Add**, **Subtract**, **Multiply*
 
 Open **Reference → Nodes** for wiring examples for nodes such as Expression, Conversion, and Float Memory. Search for a mode such as **Maximum** to find its node entry.
 
+### Import Hydra code
+
+Open **NodesDevil → Import Hydra Code**, paste a Hydra chain and select **Import as Nodes**. The graph opens in its own project tab. Select **Run** to render it. **Load Example** fills the dialog with the **Hydra Feedback** patch, which is also available in Examples.
+
+The importer supports common generators, texture scaling and repetition, color gains, modulation, blending, and previous-frame feedback via `o0` or `src(o0)`. Numeric inputs support constants, basic arithmetic, and arrays such as `[0.5, 2].smooth(1)`. The importer accepts one output chain targeting `o0`, with optional `const` declarations. Unsupported syntax produces a location in the pasted code. Rendering uses NodesDevil's sources and intermediate passes, so some effects and timing can differ from Hydra.
+
 ## Type conversion and pixel values
 
 Connect two ports to convert automatically between compatible types. The bandages icon marks the conversion. You can also add a **Conversion** node under **Expressions**. You can connect its input and output in either order. An unconnected port stays neutral and can be assigned to another compatible type by connecting a cable. Search for a specific conversion such as **Image Alpha to Float** to select it explicitly.
@@ -102,6 +108,16 @@ Switch **Color** to **Pattern** to play the Color inputs in order within each cy
 Find **Color Ramp** under **Image**. Use **+** or double-click the gradient strip to add a stop. Each stop has a **Color** input beneath the strip. Set its color with the swatch or connect a **Color** node. Drag the handles to move the stops and reorder their inputs. Choose **Linear** for smooth transitions or **Constant** for hard steps.
 
 Connect an **Image** to colorize it. Shadows use the left side of the ramp, highlights use the right, and each pixel's opacity is multiplied by the corresponding ramp opacity. With **Image** empty, the ramp spans the width of the canvas. Connect a pixel field to **Factor** to look up the ramp at each pixel. **Alpha** gives the opacity sampled at **Factor**, with 0 at the left edge and 1 at the right. **Mask** gives the rendered ramp's opacity per pixel.
+
+## Procedural textures and feedback
+
+Search for **Solid** in Add Node to insert **Color** in Solid mode. Set its swatch or connect another Color output to its Color input. Connect it to an Image input for a full color fill, or to **Shape → Color** to fill a polygon with a soft edge and transparent background.
+
+**Noise**, **Oscillator**, **Voronoi**, and **Gradient** generate images directly. Use them as visible layers, feed them into **Color Ramp** to remap their palette, or connect them to **Modulate → Modulator** while a shape, image, or video supplies **Image**. Speed controls motion relative to the graph's cycle. **Modulate** can displace, scale, rotate, or pixelate according to the incoming texture.
+
+**Tile Texture** repeats an incoming image in the requested number of columns and rows. Open **Procedural Feedback** in Examples to see a colored **Shape** tiled and warped by **Noise** and **Oscillator**. **Previous Frame** feeds the prior output through **Opacity** into **Blend** in Add mode. The final **Scale** node changes the size of the feedback trail.
+
+Use **Kaleidoscope** for mirrored segments and **Posterize** for fewer color levels. **Threshold** creates a black-and-white brightness mask with optional softness. **Image Channel** turns red, green, blue, alpha, or luminance into an image that can feed another effect. Existing **Blend** modes cover additive, subtractive, and multiplicative mixing. **Crossfade** controls the mix with one value or a signal.
 
 ## Feedback and effect passes in the node graph
 
@@ -746,7 +762,7 @@ $: s("clip.mp4").matte(s("white ~"))   // visible on the first half-cycle only
 
 [`vignette(n)`](#vignetten) is a matte source in its own right — a radial fade to feed straight into `.matte()`.
 
-The wider modulation vocabulary (`.modulateScale`, generated `noise()`/`osc()` sources, a colour-keyed `chromakey()`, …) is still planned.
+The third argument to `.modulate()` selects `'scale'`, `'rotate'`, or `'pixelate'`. Leave it blank for displacement. For generated modulators, use `noise()`, `oscillator()`, `voronoi()`, `gradient()`, or `shape()`. Use `.tileTexture(columns, rows)` to repeat a full-layer image.
 
 ### Bake a chain with `.render()`
 

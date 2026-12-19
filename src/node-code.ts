@@ -301,6 +301,10 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
       }
       case "qr": return invoke("qr", required("payload"));
       case "vignette": return { ...invoke("vignette", value()), effectFields: ["vignette"] };
+      case "noise": case "voronoi": return invoke(node.kind, required("scale"), required("speed"));
+      case "oscillator": return invoke("oscillator", required("frequency"), required("speed"), required("offset"));
+      case "shape": return invoke("shape", required("sides"), required("radius"), required("softness"), required("color"));
+      case "gradient": return invoke("gradient", required("speed"));
       case "testCard": return testCardExpression();
       case "color": {
         if (mode === "solid") return required("color");
@@ -439,6 +443,7 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         bounded(input("count"), 128), input("index"));
       case "scroll": return effect("scroll", required("x"), required("y"));
       case "scale": return scaleImage(image(), value(), input("x"), input("y"));
+      case "rgbaGain": return effect("rgbaGain", required("red"), required("green"), required("blue"), required("alpha"));
       case "rotate": return rotateImage(image(), value(), input("x"), input("y"));
       case "transform": {
         const positioned = method(effect("x", required("positionX")), "y", required("positionY"));
@@ -446,6 +451,11 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
         return scaleImage(rotated, required("scale"), input("scaleX"), input("scaleY"));
       }
       case "fit": return effect("objectfit", required("mode"));
+      case "posterize": return effect("posterize", required("levels"), required("gamma"));
+      case "threshold": return effect("threshold", required("level"), required("softness"));
+      case "imageChannel": return method(mode === "alpha" ? hiddenLayer(image()) : image(), "imageChannel", literal(mode ?? "luminance"));
+      case "tileTexture": return method(hiddenLayer(image()), "tileTexture", required("columns"), required("rows"));
+      case "textureScale": return effect("textureScale", required("x"), required("y"));
       case "crop": return effect("crop", required("x"), required("y"), required("width"), required("height"));
       case "blend": {
         const main = image();
@@ -467,7 +477,9 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
       case "smear": return mode === "dilate" || mode === "erode" ? effect(mode, required("pixels"), required("jitter"))
         : method(effect("smear", required("angle"), required("pixels"), required("jitter")), "smearop", required("reducer"));
       case "modulate": case "matte": {
-        const result = effect(node.kind, required("texture"), value());
+        const result = effect(node.kind, required("texture"), value(),
+          node.kind === "modulate" && mode && mode !== "displace" ? literal(mode) : undefined,
+          mode === "hydraScale" ? required("offset") : undefined);
         const space = required("space");
         return space.literal === "uv" ? result : method(result, node.kind === "modulate" ? "modspace" : "mattespace", space);
       }

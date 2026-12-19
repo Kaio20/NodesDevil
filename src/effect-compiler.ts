@@ -2,24 +2,11 @@
  * Effect compiler: translates a per-tile DrawCommand into an ordered list of
  * shader ops the fragment-shader VM executes.
  *
- * Canonical op order — reproduces the static-flag fragment shader behaviour
- * 1:1 (verified by the golden harness):
- *   1. BARREL    (UV warp, optional clip-out-of-bounds)
- *   2. MODULATE  (UV displacement from a modulator texture)
- *   3. PIXELATE  (UV quantisation)
- *   4. WRAP      (tile/non-tile UV wrap)
- *   5. SAMPLE    (texture lookup; required for every tile — the "pivot" slot.
- *                 OP_SMEAR (the multi-tap line/ring reducer) takes this slot
- *                 instead when active, so there is always exactly one sampling op)
- *   6. BRIGHTNESS (additive offset)
- *   7. CONTRAST  (centred contrast)
- *   8. COLOR_OKLAB (grey + tint + huerot, one OKLab round-trip)
- *   9. LUMA_TO_ALPHA (convert the sampled color to a black or white overlay)
- *  10. COLOR_KEY (fade alpha based on the distance to a background color)
- *  11. COLOR_RAMP (remap pixel brightness to an RGB lookup texture)
- *  12. MATTE     (alpha keyed off a matte texture's luminance)
- *  13. VIGNETTE  (radial alpha falloff in the cell's own frame)
- *  14. ALPHA     (final multiply; always emitted)
+ * UV ops run first: barrel, modulate, kaleidoscope, pixelate, and wrap.
+ * The generator op, when present, selects the source for SAMPLE or SMEAR.
+ * After sampling, brightness, contrast, the shared OKLab controls and tone
+ * effects adjust color, followed by luma-to-alpha, color key, color ramp,
+ * matte, vignette and the final alpha multiply.
  *
  * Op layout: every op is exactly 8 floats (2 vec4s in std140), packed:
  *   [0] kind
@@ -30,7 +17,7 @@
  * WebGL2 minimum UBO size), so a 512-op cap is safe on all WebGL2 GPUs.
  */
 
-import type { ColorKey, LumaKey } from "./renderer-interface";
+import type { ColorKey, LumaKey, TileParams } from "./renderer-interface";
 
 // ---------------------------------------------------------------------------
 // Op codes — kept in sync with the GLSL interpreter constants in webgl-renderer.ts
@@ -62,15 +49,21 @@ export const OP_MATTE       = 11;
 export const OP_LUMA_TO_ALPHA = 12;
 export const OP_COLOR_RAMP    = 13;
 export const OP_COLOR_KEY     = 14;
+export const OP_GENERATOR     = 15;
+export const OP_KALEIDOSCOPE  = 16;
+export const OP_TONES         = 17;
+export const OP_RGBA_GAIN     = 18;
+export const OP_TEXTURE_SCALE = 19;
+const generatorCodes = { noise: 1, oscillator: 2, shape: 3, voronoi: 4, gradient: 5 } as const;
 
 /** Number of floats per op (one kind + 7 args). */
 export const OP_FLOATS = 8;
 
-/** Maximum ops one tile can compile to (the fully-loaded chain). Sizes every
+/** Maximum ops one tile can compile to (the fully loaded chain). Sizes every
  *  scratch buffer that holds a single chain — compile(), the renderer's
  *  opsScratch, and the UBO-overflow retry all rely on it. SMEAR occupies the
  *  SAMPLE slot rather than adding one, so it doesn't count toward the ceiling. */
-export const MAX_OPS = 14;
+export const MAX_OPS = 19;
 
 /**
  * Inputs the compiler needs from a DrawCommand. Mirrors the fields the
@@ -97,6 +90,14 @@ export interface EffectInputs {
    *  transparent with the inscribed ellipse untouched, higher eats inward,
    *  negative fades the centre instead. Mapped to a band of q by vignetteBand(). */
   vignette:     number;
+  generator?: TileParams['generator'];
+  textureRepeat?: TileParams['textureRepeat'];
+  modMode?: TileParams['modMode'];
+  modOffset?: number;
+  kaleidoscope?: TileParams['kaleidoscope'];
+  tones?: TileParams['tones'];
+  rgbaGain?: TileParams['rgbaGain'];
+  textureScale?: TileParams['textureScale'];
   cropOffX:     number;
   cropOffY:     number;
   cropSizeX:    number;
@@ -228,8 +229,17 @@ export function compileInto(e: EffectInputs, out: Float32Array, offset: number):
     out[i + 3] = e.modSpace;
     out[i + 4] = e.modUVScaleX;
     out[i + 5] = e.modUVScaleY;
-    out[i + 6] = 0; // b.z: reserved (was modYDown; displacement is now unconditional)
-    out[i + 7] = 0;
+    out[i + 6] = e.modMode === 'scale' ? 1 : e.modMode === 'rotate' ? 2 : e.modMode === 'pixelate' ? 3 : e.modMode === 'hydraScale' ? 4 : 0;
+    const offset = e.modOffset ?? 1;
+    out[i + 7] = e.modMode === 'hydraScale' ? (Number.isFinite(offset) ? offset : 1) : 0;
+    i += OP_FLOATS;
+    count++;
+  }
+
+  if (e.kaleidoscope !== undefined && Number(e.kaleidoscope) > 0) {
+    out[i] = OP_KALEIDOSCOPE;
+    out[i + 1] = Math.max(1, Math.min(256, Math.round(Number(e.kaleidoscope))));
+    out[i + 2] = 0; out[i + 3] = 0; out[i + 4] = 0; out[i + 5] = 0; out[i + 6] = 0; out[i + 7] = 0;
     i += OP_FLOATS;
     count++;
   }
@@ -256,9 +266,36 @@ export function compileInto(e: EffectInputs, out: Float32Array, offset: number):
   out[i + 3] = e.cropSizeX;
   out[i + 4] = e.cropSizeY;
   out[i + 5] = e.tileMode;
-  out[i + 6] = 0; out[i + 7] = 0;
+  out[i + 6] = e.textureRepeat?.[0] ?? 0;
+  out[i + 7] = e.textureRepeat?.[1] ?? 0;
   i += OP_FLOATS;
   count++;
+
+  if (e.textureScale?.some(value => Number.isFinite(value) && value !== 1)) {
+    const [x, y] = e.textureScale;
+    const reciprocal = (value: number) => Number.isFinite(value)
+      ? (value < 0 ? -1 : 1) / Math.max(Math.abs(value), 0.0001) : 1;
+    out[i] = OP_TEXTURE_SCALE;
+    out[i + 1] = reciprocal(x);
+    out[i + 2] = reciprocal(y);
+    out[i + 3] = e.generator ? 1 : 0;
+    out[i + 4] = 0; out[i + 5] = 0; out[i + 6] = 0; out[i + 7] = 0;
+    i += OP_FLOATS;
+    count++;
+  }
+
+  if (e.generator) {
+    const { kind, parameters, time } = e.generator;
+    out[i] = OP_GENERATOR;
+    out[i + 1] = generatorCodes[kind];
+    out[i + 2] = parameters[0];
+    out[i + 3] = parameters[1];
+    out[i + 4] = parameters[2];
+    out[i + 5] = time;
+    out[i + 6] = 0; out[i + 7] = 0;
+    i += OP_FLOATS;
+    count++;
+  }
 
   // SAMPLE / SMEAR: exactly one sampling op per tile. The multi-tap OP_SMEAR
   // (linear line or circular ring, any reducer) replaces the single-tap OP_SAMPLE
@@ -316,6 +353,30 @@ export function compileInto(e: EffectInputs, out: Float32Array, offset: number):
     out[i + 2] = e.tintHue;
     out[i + 3] = e.tintStrength;
     out[i + 4] = e.hueRot;
+    out[i + 5] = 0; out[i + 6] = 0; out[i + 7] = 0;
+    i += OP_FLOATS;
+    count++;
+  }
+
+  if (e.tones) {
+    const { mode, value, secondary } = e.tones;
+    const control = Number.isFinite(value) ? value : 0;
+    const extra = Number.isFinite(secondary) ? secondary : 0;
+    out[i] = OP_TONES;
+    out[i + 1] = mode === 'posterize' ? 0 : mode === 'threshold' ? 1 : 2;
+    out[i + 2] = mode === 'posterize' ? Math.min(255, Math.max(2, Math.round(control))) : control;
+    out[i + 3] = Math.max(0, extra);
+    out[i + 4] = 0; out[i + 5] = 0; out[i + 6] = 0; out[i + 7] = 0;
+    i += OP_FLOATS;
+    count++;
+  }
+
+  if (e.rgbaGain?.some(value => value !== 1)) {
+    out[i] = OP_RGBA_GAIN;
+    out[i + 1] = e.rgbaGain[0];
+    out[i + 2] = e.rgbaGain[1];
+    out[i + 3] = e.rgbaGain[2];
+    out[i + 4] = e.rgbaGain[3];
     out[i + 5] = 0; out[i + 6] = 0; out[i + 7] = 0;
     i += OP_FLOATS;
     count++;

@@ -348,6 +348,26 @@ it("inserts the chosen fixed dropdown option from the node search", async () => 
   }
 });
 
+it("finds Solid, procedural sources, and the Scale mode of Modulate", async () => {
+  const editor = mountEditor({ nodes: [], edges: [], variables: [] });
+  try {
+    const add = page.getByRole("button", { name: "Add Node" });
+    const search = page.getByRole("searchbox", { name: "Search nodes" });
+    for (const [query, label, expected] of [
+      ["solid", "Color · Solid", { kind: "color", data: { mode: "solid" } }],
+      ["noise", "Noise", { kind: "noise" }],
+      ["modulate scale", "Modulate · Scale", { kind: "modulate", data: { mode: "scale" } }],
+    ] as const) {
+      await add.click();
+      await search.fill(query);
+      await page.getByRole("button", { name: label, exact: true }).click();
+      expect(editor.graph.nodes.at(-1)).toMatchObject(expected);
+    }
+  } finally {
+    editor.host.remove();
+  }
+});
+
 it("adds Previous Frame by its feedback alias and resizes an Arrange sequence", async () => {
   const editor = mountEditor({ nodes: [], edges: [], variables: [] });
   try {

@@ -7,6 +7,7 @@ import { s } from "./screen-pattern";
 import { text } from "./text-pattern";
 import { qr } from "./qr-pattern";
 import { vignette } from "./vignette-pattern";
+import { gradient, noise, oscillator, shape, voronoi } from "./procedural-pattern";
 import { choose, rand } from "./event-random";
 import { stackN } from "./grid-stack";
 import { fft, previewFft } from "./fft-audio";
@@ -446,6 +447,11 @@ function buildNode(
     }
     case "qr": return qr(input.payload as string | Pattern) as Pattern;
     case "vignette": return vignette(input.value as number | Pattern) as Pattern;
+    case "noise": return noise(input.scale as number | Pattern, input.speed as number | Pattern);
+    case "oscillator": return oscillator(input.frequency as number | Pattern, input.speed as number | Pattern, input.offset as number | Pattern);
+    case "shape": return shape(input.sides as number | Pattern, input.radius as number | Pattern, input.softness as number | Pattern, input.color);
+    case "voronoi": return voronoi(input.scale as number | Pattern, input.speed as number | Pattern);
+    case "gradient": return gradient(input.speed as number | Pattern);
     case "color": {
       if (mode !== "pattern") return input.color;
       const saved = input.pattern ?? node.data.pattern;
@@ -623,6 +629,12 @@ function buildNode(
       return call(call(rotated, "scaleX", scaleX ?? scale), "scaleY", scaleY ?? scale);
     }
     case "fit": return call(image, "objectfit", input.mode);
+    case "posterize": return call(image, "posterize", input.levels, input.gamma);
+    case "rgbaGain": return call(image, "rgbaGain", input.red, input.green, input.blue, input.alpha);
+    case "threshold": return call(image, "threshold", input.level, input.softness);
+    case "imageChannel": return call(mode === "alpha" ? renderLayer(node.id, image) : image, "imageChannel", mode);
+    case "tileTexture": return call(renderLayer(node.id, image), "tileTexture", input.columns, input.rows);
+    case "textureScale": return call(image, "textureScale", input.x, input.y);
     case "crop": return call(image, "crop", input.x, input.y, input.width, input.height);
     case "blend": {
       if (input.second === undefined) return call(image, "blend", input.mode);
@@ -642,7 +654,8 @@ function buildNode(
       : call(call(image, "smear", input.angle, input.pixels, input.jitter), "smearop", input.reducer);
     case "modulate":
     case "matte": {
-      const result = call(image, node.kind, input.texture, input.value);
+      const result = node.kind === "modulate" ? call(image, "modulate", input.texture, input.value, mode, input.offset)
+        : call(image, "matte", input.texture, input.value);
       return input.space === "uv" ? result : call(result, node.kind === "modulate" ? "modspace" : "mattespace", input.space);
     }
     case "text": return text(input.content as Parameters<typeof text>[0]) as Pattern;

@@ -134,6 +134,23 @@ describe("modulate displacement", () => {
   });
 });
 
+it("scales a procedural shape around its center with a white modulator", () => {
+  withRenderer((renderer, canvas) => {
+    const shape = makeTile({ generator: { kind: "shape", parameters: [32, 0.3, 0.01], time: 0 } });
+    renderer.beginFrame();
+    renderer.drawTile(shape);
+    renderer.endFrame();
+    expect(readPixel(canvas, 70, 50)[3]).toBe(255);
+
+    renderer.beginFrame();
+    fillFBO(renderer, "m", [makeTile({ source: WHITE })]);
+    renderer.drawTile({ ...shape, modSrc: "m", modMode: "scale", modAmt: -2 });
+    renderer.endFrame();
+    expect(readPixel(canvas, 50, 50)[3]).toBe(255);
+    expect(readPixel(canvas, 70, 50)[3]).toBe(0);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Orientation + modspace coincidence on a fullscreen uncropped tile
 // ---------------------------------------------------------------------------

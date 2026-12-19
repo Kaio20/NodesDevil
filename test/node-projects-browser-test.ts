@@ -385,6 +385,14 @@ try {
   await run.click();
   await waitColor(0);
 
+  const videoTab = JSON.parse(projectText("blue"));
+  videoTab.draft.nodes[0] = { id: "color", kind: "video", x: 35, y: 120,
+    data: { "clip-1": asset.video, mode: "clipPerCycle" } };
+  await pickProject("Imported video playback.txt", JSON.stringify(videoTab), true);
+  await tabs.getByRole("tab", { name: "Imported video playback", selected: true }).waitFor();
+  await run.click();
+  await waitColor(2);
+
   const tabCount = await tabs.getByRole("tab").count();
   await pickProject("Corrupt.zip", archive.bytes.subarray(0, 30), true);
   await page.getByRole("alert").filter({ hasText: "Could not import tab" }).waitFor();

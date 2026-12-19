@@ -1,5 +1,5 @@
 import { mini2ast, type MiniAst } from "@strudel/mini";
-import type { Reader } from "@zip.js/zip.js";
+import type { FileEntry, Reader } from "@zip.js/zip.js";
 import { getAllEntries, importTabMedia, type MediaEntry } from "./media-registry";
 import { listInputCount, listInputId, VIDEO_TEST_CARD, type Graph } from "./node-graph";
 import { parseProject, restoreDocument, type NodeDocument } from "./node-session";
@@ -173,7 +173,12 @@ async function readArchive(reader: Reader<unknown>): Promise<NodeDocument & { me
   const { BlobWriter, TextWriter, ZipReader } = await import("@zip.js/zip.js");
   const zip = new ZipReader(reader, { useWebWorkers: false });
   try {
-    const entries = new Map((await zip.getEntries()).filter(entry => !entry.directory).map(entry => [entry.filename, entry]));
+    const entries = new Map<string, FileEntry>();
+    for (const entry of await zip.getEntries()) {
+      if (entry.directory || (entry.filename !== manifestPath && !assetPath.test(entry.filename))) continue;
+      if (entries.has(entry.filename)) throw new Error(`The archive contains duplicate entries for “${entry.filename}”.`);
+      entries.set(entry.filename, entry);
+    }
     const header = entries.get(manifestPath);
     if (!header || header.uncompressedSize > maxManifestSize) throw new Error("The ZIP has no valid NodesDevil tab manifest.");
     const manifest = JSON.parse(await header.getData(new TextWriter(), { checkSignature: true })) as TabManifest | null;

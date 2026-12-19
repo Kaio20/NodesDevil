@@ -5,6 +5,10 @@ on:
     tags:
       - 'v*.*.*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag to build
+        type: string
 
 permissions:
   contents: read
@@ -15,14 +19,19 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: npm
       - name: Check release tag
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           version="$(node -p "require('./package.json').version")"
-          test "$GITHUB_REF" = "refs/tags/v$version"
+          test "$RELEASE_TAG" = "v$version"
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$(git rev-parse HEAD)"
       - name: Install dependencies
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -46,7 +55,7 @@ jobs:
           app="$mount/NodesDevil.app"
           codesign --verify --deep --strict "$app"
           executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64
           NODESDEVIL_DATA_DIR="$RUNNER_TEMP/nodesdevil-smoke" "$app/Contents/MacOS/$executable" &
           pid=$!
           sleep 5

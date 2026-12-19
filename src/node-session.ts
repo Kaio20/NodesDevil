@@ -6,7 +6,12 @@ import type { FftConfig, UrlMediaEntry } from "./url-state";
 
 const key = "nodesdevil-session-v1";
 
-interface NodeDocument {
+export interface OutputCycle {
+  enabled: boolean;
+  seconds: number;
+}
+
+export interface NodeDocument {
   draft: Graph;
   view: GraphView;
 }
@@ -14,6 +19,7 @@ interface NodeDocument {
 export interface NodeProject extends NodeDocument {
   id: string;
   name: string;
+  dirty: boolean;
 }
 
 type ProjectFile = NodeDocument & { format: "nodesdevil-project"; version: 1; media: UrlMediaEntry[] };
@@ -22,18 +28,21 @@ export interface NodeSession {
   projects: NodeProject[];
   active: NodeProject;
   output?: NodeProject;
-  live?: Graph;
+  live?: Graph | null;
+  outputCycle?: OutputCycle;
   media: UrlMediaEntry[];
   fft?: FftConfig;
 }
 
 interface StoredSession extends NodeDocument {
-  live?: Graph;
+  live?: Graph | null;
+  outputCycle?: OutputCycle;
   media: UrlMediaEntry[];
   fft?: FftConfig;
   tabs?: {
     id: string;
     name: string;
+    dirty: boolean;
     index: number;
     output?: string;
     others: NodeProject[];
@@ -240,7 +249,7 @@ function restoreGraph(graph?: Graph): Graph | undefined {
   return migrateTempo(keepCompatibleEdges(migrateColorRampOutputs(next)));
 }
 
-function restoreDocument(value: Partial<NodeDocument>): NodeDocument | undefined {
+export function restoreDocument(value: Partial<NodeDocument>): NodeDocument | undefined {
   const draft = restoreGraph(value.draft);
   if (!draft) return;
   const view = value.view;
@@ -254,6 +263,12 @@ function restoreDocument(value: Partial<NodeDocument>): NodeDocument | undefined
       previews: Array.isArray(view.previews) ? view.previews.filter(id => typeof id === "string") : [],
     },
   };
+}
+
+function restoreOutputCycle(cycle?: OutputCycle): OutputCycle | undefined {
+  if (!cycle || typeof cycle.enabled !== "boolean" || !Number.isInteger(cycle.seconds) ||
+      cycle.seconds < 0 || cycle.seconds >= 100 * 3600) return;
+  return { enabled: cycle.enabled && cycle.seconds > 0, seconds: cycle.seconds };
 }
 
 function restoreMedia(media: unknown): UrlMediaEntry[] {
@@ -273,23 +288,26 @@ export function loadNodes(): NodeSession | undefined {
     const document = restoreDocument(stored);
     if (!document) return;
     const { tabs } = stored;
-    const active: NodeProject = { id: tabs?.id ?? "project-1", name: tabs?.name ?? "Project 1", ...document };
+    const active: NodeProject = { id: tabs?.id ?? "project-1", name: tabs?.name ?? "Project 1", ...document, dirty: tabs?.dirty ?? true };
     const projects = (tabs?.others ?? []).flatMap(project => {
       const restored = restoreDocument(project);
-      return restored ? [{ id: project.id, name: project.name, ...restored }] : [];
+      return restored ? [{ id: project.id, name: project.name, ...restored, dirty: project.dirty ?? true }] : [];
     });
     projects.splice(tabs?.index ?? 0, 0, active);
     const output = (tabs && projects.find(project => project.id === tabs.output)) ?? active;
-    let live = restoreGraph(stored.live);
+    let live = stored.live === null ? null : restoreGraph(stored.live);
     if (live && graphContent(live) === graphContent(output.draft)) live = output.draft;
-    return { projects, active, output: live ? output : undefined, live, media: restoreMedia(stored.media), fft: stored.fft };
+    return {
+      projects, active, output: live ? output : undefined, live,
+      outputCycle: restoreOutputCycle(stored.outputCycle), media: restoreMedia(stored.media), fft: stored.fft,
+    };
   } catch { return; }
 }
 
-export function saveNodes({ projects, active, output, live, media, fft }: NodeSession) {
-  const { id, name, draft, view } = active;
-  const tabs = { id, name, index: projects.indexOf(active), output: output?.id, others: projects.filter(project => project !== active) };
-  try { localStorage.setItem(key, JSON.stringify({ draft, view, live, media, fft, tabs } satisfies StoredSession)); }
+export function saveNodes({ projects, active, output, live, outputCycle, media, fft }: NodeSession) {
+  const { id, name, draft, view, dirty } = active;
+  const tabs = { id, name, dirty, index: projects.indexOf(active), output: output?.id, others: projects.filter(project => project !== active) };
+  try { localStorage.setItem(key, JSON.stringify({ draft, view, live, outputCycle, media, fft, tabs } satisfies StoredSession)); }
   catch { /* The current graph remains available in memory. */ }
 }
 

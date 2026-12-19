@@ -2,7 +2,7 @@ import {
   Hap, Pattern as CorePattern, reify, TimeSpan, Fraction,
 } from "@strudel/core";
 import { warn } from "./warnings";
-import { resolveMedia } from "./media-registry";
+import { mediaPlaybackDuration, resolveMedia } from "./media-registry";
 import { getRuntimeCps } from "./config";
 import { nextLayoutParent, deriveRandSeed } from "./layout-counter";
 
@@ -326,8 +326,7 @@ PatternProto.splice = function (n: any, ipat: any) {
 
       // For video events, use real duration from the media registry (fit-style)
       if (isVideoTyped(v) && v.src) {
-        const entry = resolveMedia(v.src);
-        const dur = entry?.duration;
+        const dur = mediaPlaybackDuration(resolveMedia(v.src));
         if (dur) {
           const cps = getRuntimeCps();
           const sliceDur = (v.end ?? 1) - (v.begin ?? 0);

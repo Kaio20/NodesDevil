@@ -1,5 +1,5 @@
 import { page, userEvent } from "vitest/browser";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { type ColorValue } from "./color-value";
 import { colorField } from "./node-color-input";
 import "./nodesdevil.css";
@@ -64,6 +64,36 @@ it("edits RGBA with the wheel, hex field and alpha slider, and shares recent col
   } finally {
     first.remove();
     second.remove();
+    if (previous === null) localStorage.removeItem(recentKey);
+    else localStorage.setItem(recentKey, previous);
+  }
+});
+
+it("applies the sampled screen color with the current alpha and ignores cancellation", async () => {
+  const open = vi.fn<() => Promise<{ sRGBHex: string }>>()
+    .mockRejectedValueOnce(new DOMException("Canceled", "AbortError"))
+    .mockResolvedValueOnce({ sRGBHex: "#2980b9" });
+  vi.stubGlobal("EyeDropper", class { open = open; });
+  const commit = vi.fn();
+  const { field } = colorField({ hex: "#123456", alpha: 0.5 }, "Tint", commit);
+  const recentKey = "nodesdevil-recent-colors";
+  const previous = localStorage.getItem(recentKey);
+  document.body.append(field);
+  try {
+    await page.getByRole("button", { name: "Tint", exact: true }).click();
+    const eyedropper = page.getByRole("button", { name: "Pick color from screen" });
+    const hex = page.getByRole("textbox", { name: "Hex" });
+    await eyedropper.click();
+    await expect.element(eyedropper).toBeEnabled();
+    await expect.element(hex).toHaveValue("#12345680");
+    expect(commit).not.toHaveBeenCalled();
+
+    await eyedropper.click();
+    await expect.element(hex).toHaveValue("#2980b980");
+    expect(commit).toHaveBeenCalledExactlyOnceWith({ hex: "#2980b9", alpha: 0.5 });
+  } finally {
+    field.remove();
+    vi.unstubAllGlobals();
     if (previous === null) localStorage.removeItem(recentKey);
     else localStorage.setItem(recentKey, previous);
   }

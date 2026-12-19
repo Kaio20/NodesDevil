@@ -321,6 +321,12 @@ function buildNode(
   }
   const mode = modeFor(node)?.id;
   const wrapTime = (value: Value) => context.motions.isTime(value) ? value.withValue(wrapCycle) : value;
+  const rotateImage = (source: Pattern, z: Value, x?: Value, y?: Value) => {
+    let rotated = call(source, "rotateZ", wrapTime(z));
+    if (x !== undefined) rotated = call(rotated, "rotateX", wrapTime(x));
+    if (y !== undefined) rotated = call(rotated, "rotateY", wrapTime(y));
+    return rotated;
+  };
   switch (node.kind) {
     case "time": return output === "rate" ? context.motions.time.rateSignal : context.motions.elapsed(node.id);
     case "video": return nodeVideoPattern(node.id, Array.from({ length: listInputCount(node) }, (_, i) =>
@@ -609,11 +615,12 @@ function buildNode(
     case "size": return call(call(image, "width", input.x), "height", input.y);
     case "scroll": return call(image, "scroll", wrapTime(input.x), wrapTime(input.y));
     case "scale": return call(call(image, "scaleX", input.x ?? input.value), "scaleY", input.y ?? input.value);
-    case "rotate": {
-      let rotated = call(image, "rotateZ", wrapTime(input.value));
-      if (input.x !== undefined) rotated = call(rotated, "rotateX", wrapTime(input.x));
-      if (input.y !== undefined) rotated = call(rotated, "rotateY", wrapTime(input.y));
-      return rotated;
+    case "rotate": return rotateImage(image, input.value, input.x, input.y);
+    case "transform": {
+      const { positionX, positionY, rotateX, rotateY, rotateZ, scale, scaleX, scaleY } = input;
+      const positioned = call(call(image, "x", positionX), "y", positionY);
+      const rotated = rotateImage(positioned, rotateZ, rotateX, rotateY);
+      return call(call(rotated, "scaleX", scaleX ?? scale), "scaleY", scaleY ?? scale);
     }
     case "fit": return call(image, "objectfit", input.mode);
     case "crop": return call(image, "crop", input.x, input.y, input.width, input.height);

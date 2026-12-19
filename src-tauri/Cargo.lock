@@ -1902,12 +1902,15 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 name = "nodesdevil"
 version = "1.0.1"
 dependencies = [
+ "block2",
+ "objc2-app-kit",
  "serde",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "uuid",
  "webview2-com",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

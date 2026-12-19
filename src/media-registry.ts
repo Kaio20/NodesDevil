@@ -1,6 +1,12 @@
-import { getServerUrl, resolveUrl, migrateLegacyServerUrl } from "./server-config";
+import { getConfiguredServerUrl, getServerUrl, resolveUrl, migrateLegacyServerUrl } from "./server-config";
 import { MAX_UPLOAD_BYTES } from "./config";
 import type { NodeDrop } from "./node-graph";
+import { savedVideoTrim, trimmedDuration, type VideoTrim } from "./video-trim";
+import { downloadDesktopYouTube, isDesktop } from "./desktop-media";
+import { youtubeVideoId } from "./youtube-url";
+import type { UrlMediaEntry } from "./url-state";
+
+declare const __NODESDEVIL_LOCAL_YOUTUBE__: boolean;
 
 const THUMB_STORAGE_PREFIX = "picodevil:thumb:";
 
@@ -21,6 +27,8 @@ export type MediaEntry = {
   thumbnail?: string;
   /** Video duration in seconds, populated when metadata loads */
   duration?: number;
+  /** Kept portion of the original video, as fractions of its full duration. */
+  trim?: VideoTrim;
   /** Set while a YouTube download is in progress */
   downloading?: boolean;
   /** Which phase a YouTube download is in, while downloading (from /ready) */
@@ -54,10 +62,17 @@ export type MediaEntry = {
 };
 
 const registry: MediaEntry[] = [];
+const youtubeDownloads = new WeakMap<MediaEntry, object>();
+const blobsPendingRevocation = new Set<string>();
 let onChange: (() => void) | null = null;
 const extraListeners: Set<() => void> = new Set();
 
 function save() {
+  for (const url of blobsPendingRevocation) {
+    if (registry.some(entry => entry.url === url)) continue;
+    blobsPendingRevocation.delete(url);
+    URL.revokeObjectURL(url);
+  }
   onChange?.();
   for (const fn of extraListeners) fn();
 }
@@ -68,7 +83,7 @@ function save() {
  * Call this once at startup before any other registry operations.
  * @internal
  */
-export function initRegistry(entries: Pick<MediaEntry, "id" | "name" | "url" | "type" | "collection" | "duration" | "streamKind" | "deviceId" | "thumbnail" | "originalUrl" | "originalFileName">[]) {
+export function initRegistry(entries: Pick<MediaEntry, "id" | "name" | "url" | "type" | "collection" | "duration" | "trim" | "streamKind" | "deviceId" | "thumbnail" | "originalUrl" | "originalFileName">[]) {
   registry.length = 0;
   for (const entry of entries) {
     const migratedUrl = entry.url ? migrateLegacyServerUrl(entry.url) : entry.url;
@@ -78,7 +93,8 @@ export function initRegistry(entries: Pick<MediaEntry, "id" | "name" | "url" | "
     // which iOS Safari can't do for video sources.
     const thumb = entry.thumbnail ?? localStorage.getItem(THUMB_STORAGE_PREFIX + entry.id) ?? undefined;
     const originalUrl = entry.originalUrl ?? (migratedUrl !== entry.url ? entry.url : undefined);
-    registry.push({ ...entry, url: migratedUrl, ...(originalUrl ? { originalUrl } : {}), ...(thumb ? { thumbnail: thumb } : {}) });
+    registry.push({ ...entry, url: migratedUrl, trim: entry.type === "video" ? savedVideoTrim(entry.trim) : undefined,
+      ...(originalUrl ? { originalUrl } : {}), ...(thumb ? { thumbnail: thumb } : {}) });
   }
   discardRemovedThumbnails();
   onChange?.();
@@ -88,7 +104,7 @@ export function initRegistry(entries: Pick<MediaEntry, "id" | "name" | "url" | "
   pruneOrphanThumbs();
   // Generate thumbnails for entries that don't have one (e.g. first load on a new device)
   for (const entry of registry) {
-    if (!entry.thumbnail && entry.url && !entry.url.startsWith("blob:") && entry.type !== "stream") {
+    if (!entry.thumbnail && entry.url && !entry.url.startsWith("blob:") && entry.type !== "stream" && !isYouTubeUrl(entry.url)) {
       generateThumbnail(entry);
     }
   }
@@ -97,6 +113,10 @@ export function initRegistry(entries: Pick<MediaEntry, "id" | "name" | "url" | "
 /** Remove a single entry's cached thumbnail from localStorage. */
 function removeThumb(id: string) {
   try { localStorage.removeItem(THUMB_STORAGE_PREFIX + id); } catch { /* storage unavailable */ }
+}
+
+function cacheThumbnail(id: string, thumbnail: string) {
+  try { localStorage.setItem(THUMB_STORAGE_PREFIX + id, thumbnail); } catch { /* storage full */ }
 }
 
 /**
@@ -121,6 +141,7 @@ export function pruneOrphanThumbs() {
 const VIDEO_EXTS = new Set(["mp4", "webm", "mov", "mkv", "avi", "ogv"]);
 
 function guessType(url: string): "video" | "image" {
+  if (isYouTubeUrl(url)) return "video";
   const ext = url.split(/[?#]/)[0].split(".").pop()?.toLowerCase() ?? "";
   return VIDEO_EXTS.has(ext) ? "video" : "image";
 }
@@ -138,11 +159,9 @@ export function guessTypeFromFile(file: File): "video" | "image" {
   return guessType(file.name);
 }
 
-const YT_RE = /(?:youtube\.com\/(?:watch\?.*v=|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]+)/;
-
 function deriveNameFromUrl(url: string): string {
-  const ytMatch = YT_RE.exec(url);
-  if (ytMatch) return ytMatch[1];
+  const id = youtubeVideoId(url);
+  if (id) return id;
   const path = url.split(/[?#]/)[0];
   const filename = path.split("/").pop() ?? "media";
   const dotIndex = filename.lastIndexOf(".");
@@ -157,7 +176,7 @@ function uniqueName(base: string): string {
 }
 
 export function isYouTubeUrl(url: string): boolean {
-  return YT_RE.test(url);
+  return youtubeVideoId(url) !== undefined;
 }
 
 function getEntryById(id: string): MediaEntry | undefined {
@@ -180,6 +199,23 @@ export function addMedia(
   save();
   if (!thumbnail && !isYouTubeUrl(url)) generateThumbnail(entry);
   return entry;
+}
+
+export function duplicateVideo(entry: MediaEntry): MediaEntry | undefined {
+  const index = registry.indexOf(entry);
+  if (index < 0 || entry.type !== "video" || entry.collection === "textures" ||
+      !entry.url || entry.uploading || entry.downloading) return;
+  const { url, originalUrl, originalFileName, collection, duration, thumbnail, trim, unavailable } = entry;
+  const copy: MediaEntry = {
+    id: crypto.randomUUID(), name: uniqueName(`${entry.name}-copy`), type: "video",
+    url, originalUrl, originalFileName, collection, duration, thumbnail, unavailable,
+    trim: trim && { ...trim },
+  };
+  registry.splice(index + 1, 0, copy);
+  if (thumbnail?.startsWith("data:")) cacheThumbnail(copy.id, thumbnail);
+  save();
+  if (!thumbnail && !unavailable && !isYouTubeUrl(url)) generateThumbnail(copy);
+  return copy;
 }
 
 export function addStream(kind: "webcam" | "screen", name?: string, deviceId?: string, collection: MediaCollection = "videos"): MediaEntry {
@@ -229,17 +265,24 @@ export function moveMediaBefore(name: string, beforeName: string | null) {
   save();
 }
 
-export function updateUrl(name: string, url: string) {
+export function updateUrl(name: string, url: string, type = guessType(url)) {
   const entry = registry.find(e => e.name === name);
   if (!entry) return;
   if (entry.url !== url) {
+    youtubeDownloads.delete(entry);
     entry.originalUrl = undefined;
     entry.originalFileName = undefined;
+    entry.trim = undefined;
+    entry.downloading = undefined;
+    entry.phase = undefined;
+    entry.phasePercent = undefined;
+    entry.error = undefined;
+    removeThumb(entry.id);
   }
   entry.url = url;
   entry.duration = undefined;
   entry.unavailable = undefined;
-  entry.type = guessType(url);
+  entry.type = type;
   entry.thumbnail = undefined;
   save();
   if (!isYouTubeUrl(url)) generateThumbnail(entry);
@@ -252,15 +295,40 @@ export function updateEntry(name: string, updates: Partial<MediaEntry>) {
   save();
 }
 
+export function setVideoTrim(entry: MediaEntry, source: string, range: VideoTrim, duration = entry.duration) {
+  if (!registry.includes(entry) || entry.type !== "video" || entry.url !== source) return;
+  const trim = savedVideoTrim(range);
+  const thumbnailChanged = entry.trim?.begin !== trim?.begin;
+  const rangeChanged = thumbnailChanged || entry.trim?.end !== trim?.end;
+  if (!rangeChanged && entry.duration === duration) return;
+  if (rangeChanged) entry.trim = trim;
+  entry.duration = duration;
+  if (thumbnailChanged) {
+    entry.thumbnail = undefined;
+    removeThumb(entry.id);
+    generateThumbnail(entry);
+  }
+  save();
+}
+
+export function mediaPlaybackDuration(entry: MediaEntry | undefined): number | undefined {
+  return entry?.duration === undefined ? undefined : trimmedDuration(entry.duration, entry.trim);
+}
+
 /** Look up cached duration by media URL. Returns undefined if not yet known. @internal */
 export function getDurationByUrl(url: string): number | undefined {
   return registry.find(e => e.url === url && e.duration != null)?.duration;
 }
 
-/** Update duration for an entry by URL (called when video metadata loads in the pool). @internal */
+/** Update duration for entries sharing a URL when metadata loads in the pool. @internal */
 export function setDurationByUrl(url: string, duration: number) {
-  const e = registry.find(e => e.url === url && !e.duration);
-  if (e) { e.duration = duration; save(); }
+  let changed = false;
+  for (const entry of registry) {
+    if (entry.url !== url || entry.duration) continue;
+    entry.duration = duration;
+    changed = true;
+  }
+  if (changed) save();
 }
 
 export function resolveMedia(name: string): MediaEntry | undefined {
@@ -279,6 +347,16 @@ export function isTexture(entry: MediaEntry) {
   return entry.collection === "textures" && entry.type === "image";
 }
 
+export function moveImagesToTextures(urls: ReadonlySet<string>) {
+  let changed = false;
+  for (const entry of registry) {
+    if (entry.type !== "image" || isTexture(entry) || !urls.has(entry.url)) continue;
+    entry.collection = "textures";
+    changed = true;
+  }
+  if (changed) save();
+}
+
 export function mediaNodeDrop(entry: MediaEntry): NodeDrop {
   if (entry.type === "video" && !isTexture(entry)) return { kind: "video", data: { "clip-1": entry.id } };
   return { kind: isTexture(entry) ? "texture" : "media", data: { media: entry.id } };
@@ -286,8 +364,8 @@ export function mediaNodeDrop(entry: MediaEntry): NodeDrop {
 
 export function exportAll(collection?: MediaCollection): string {
   return JSON.stringify(
-    getAllEntries(collection).map(({ name, url, type, collection, originalUrl, originalFileName }) => (
-      { name, url, type, collection, originalUrl, originalFileName }
+    getAllEntries(collection).map(({ name, url, type, collection, originalUrl, originalFileName, trim }) => (
+      { name, url, type, collection, originalUrl, originalFileName, trim }
     )),
     null,
     2
@@ -300,18 +378,41 @@ export function importAll(json: string, collection?: MediaCollection) {
     if (raw.name && raw.url) {
       const name = uniqueName(raw.name);
       const id = raw.id && !getEntryById(raw.id) ? raw.id : crypto.randomUUID();
-      const entry: MediaEntry = { ...raw, id, name };
+      const entry: MediaEntry = { ...raw, id, name, trim: raw.type === "video" ? savedVideoTrim(raw.trim) : undefined };
       if (collection) entry.collection = collection === "textures" ? collection : undefined;
-      registry.push(entry);
-      // Generate a thumbnail now rather than only on the next reload (via
-      // initRegistry). Same guard: skip blobs, streams, YouTube links, and any
-      // entry that already carried a thumbnail in the imported JSON.
-      if (!entry.thumbnail && !entry.url.startsWith("blob:") && entry.type !== "stream" && !isYouTubeUrl(entry.url)) {
-        generateThumbnail(entry);
-      }
+      appendImportedMedia(entry);
     }
   }
   save();
+}
+
+function appendImportedMedia(entry: MediaEntry) {
+  registry.push(entry);
+  if (!entry.thumbnail && entry.url && !entry.url.startsWith("blob:") && entry.type !== "stream" && !isYouTubeUrl(entry.url)) {
+    generateThumbnail(entry);
+  }
+}
+
+export function importTabMedia(media: readonly UrlMediaEntry[]) {
+  const byId = new Map<string, MediaEntry>();
+  const byName = new Map<string, MediaEntry>();
+  let changed = false;
+  for (const raw of media) {
+    const trim = raw.type === "video" ? savedVideoTrim(raw.trim) : undefined;
+    const existing = getEntryById(raw.id);
+    const matches = existing && existing.url === raw.url && existing.type === raw.type &&
+      existing.collection === raw.collection && existing.streamKind === raw.streamKind &&
+      existing.deviceId === raw.deviceId && existing.trim?.begin === trim?.begin && existing.trim?.end === trim?.end;
+    const entry = matches ? existing : { ...raw, trim, id: existing ? crypto.randomUUID() : raw.id, name: uniqueName(raw.name) };
+    if (entry !== existing) {
+      appendImportedMedia(entry);
+      changed = true;
+    }
+    byId.set(raw.id, entry);
+    byName.set(raw.name, entry);
+  }
+  if (changed) save();
+  return { byId, byName };
 }
 
 export type SourceItem = { name?: string; url: string; type?: MediaEntry["type"]; thumbnail?: string };
@@ -372,12 +473,13 @@ export function addFromServer(items: SourceItem[], collection?: MediaCollection)
 }
 
 /**
- * Register a video by name. Idempotent — no-op if name+url already match.
+ * Register a video by name.
  * If the URL is a YouTube link, the server will download it automatically.
  * Use the name with `video()` or `s()` after calling this.
  *
  * @param {string} name short identifier used in patterns
  * @param {string} url  video URL (MP4 or YouTube)
+ * @param {VideoTrim} trim optional playback range as fractions of the original video
  * @example
  * loadVideo('cat', 'https://example.com/cat.mp4')
  * $: video('cat')
@@ -385,16 +487,15 @@ export function addFromServer(items: SourceItem[], collection?: MediaCollection)
  * loadVideo('yt', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')
  * $: s('yt')
  */
-export function loadVideo(name: string, url: string): void {
+export function loadVideo(name: string, url: string, trim?: VideoTrim): void {
   const existing = resolveMedia(name);
-  if (existing) {
-    if (existing.url === url && existing.type === "video") return;
-    updateUrl(name, url);
-    updateEntry(name, { type: "video" });
-  } else {
-    addMedia(url, name);
-    updateEntry(name, { type: "video" });
+  if (existing?.url === url && existing.type === "video") {
+    if (trim) setVideoTrim(existing, url, trim);
+    return;
   }
+  if (existing) updateUrl(name, url, "video");
+  const entry = existing ?? addMedia(url, name, "video");
+  if (trim) setVideoTrim(entry, url, trim);
   if (isYouTubeUrl(url)) {
     downloadYouTube(name);
   }
@@ -462,8 +563,8 @@ function pollTranscodeReady(
   entryId: string,
   stem: string,
   serverBase: string,
-  { flag = "uploading", rawError = false, interval = 2000 }:
-    { flag?: "uploading" | "downloading"; rawError?: boolean; interval?: number } = {},
+  { flag = "uploading", rawError = false, interval = 2000, expectedUrl }:
+    { flag?: "uploading" | "downloading"; rawError?: boolean; interval?: number; expectedUrl?: string } = {},
 ) {
   // Give up after enough consecutive failures that the server is clearly gone,
   // so a server that dies mid-job doesn't leave the row spinning forever (B6).
@@ -471,12 +572,15 @@ function pollTranscodeReady(
   const MAX_CONSECUTIVE_FAILURES = 20;
   let failures = 0;
   const timer = setInterval(async () => {
+    const isCurrent = (entry?: MediaEntry): entry is MediaEntry =>
+      !!entry && (expectedUrl === undefined || (entry.url === expectedUrl && !!entry.downloading));
+    if (!isCurrent(getEntryById(entryId))) { clearInterval(timer); return; }
     try {
       const res = await fetch(`${serverBase}/ready/${encodeURIComponent(stem)}`);
       const data = await res.json() as ReadyResponse;
       failures = 0; // a successful poll resets the counter
       const current = getEntryById(entryId);
-      if (!current) { clearInterval(timer); return; }
+      if (!isCurrent(current)) { clearInterval(timer); return; }
       if (data.ready || data.error) {
         clearInterval(timer);
         current[flag] = false;
@@ -497,7 +601,7 @@ function pollTranscodeReady(
       if (++failures >= MAX_CONSECUTIVE_FAILURES) {
         clearInterval(timer);
         const current = getEntryById(entryId);
-        if (current) {
+        if (isCurrent(current)) {
           current[flag] = false;
           current.phase = undefined;
           current.phasePercent = undefined;
@@ -556,18 +660,18 @@ export function uploadToServer(name: string, file: File, serverBase?: string): P
         const data = JSON.parse(xhr.responseText);
         const oldUrl = current.url;
         current.url = data.url;
+        // Duplicates may still be playing from the local file after this entry switches to the server.
+        if (oldUrl.startsWith('blob:')) blobsPendingRevocation.add(oldUrl);
         current.type = 'video';
         current.uploadProgress = undefined;
         current.pendingFile = undefined;
         if (data.ready) {
           current.uploading = false;
           save();
-          if (oldUrl.startsWith('blob:')) URL.revokeObjectURL(oldUrl);
           generateThumbnail(current);
         } else {
           // Transcoding in progress — keep the indicator visible and poll for completion
           save();
-          if (oldUrl.startsWith('blob:')) URL.revokeObjectURL(oldUrl);
           const stem = data.url.split('/').pop()?.replace(/\.mp4$/, '') ?? '';
           pollTranscodeReady(id, stem, serverBase, { flag: "uploading" });
         }
@@ -598,33 +702,59 @@ export function uploadToServer(name: string, file: File, serverBase?: string): P
   });
 }
 
-/** Try downloading a YouTube URL via the server. Updates entry in place. */
+async function downloadLocalWebYouTube(videoId: string): Promise<string> {
+  const res = await fetch(`/__nodesdevil/youtube/${videoId}`, {
+    method: "POST",
+    headers: { "X-NodesDevil-Import": "youtube" },
+  });
+  const data = await res.json() as { url?: string; error?: string };
+  if (!res.ok || !data.url) throw new Error(data.error ?? `YouTube import failed (HTTP ${res.status})`);
+  return data.url;
+}
+
+/** Downloads a YouTube video and replaces the source with its playable media URL. */
 export async function downloadYouTube(name: string, serverBase?: string) {
-  serverBase = serverBase ?? getServerUrl() ?? "";
   const entry = registry.find(e => e.name === name);
-  if (!entry) {
-    console.warn(`[downloadYouTube] entry not found for name="${name}"`);
-    return;
-  }
-  const { id } = entry;
+  if (!entry || entry.downloading) return;
+  const { id, url: source } = entry;
+  const job = {};
+  const currentEntry = () => {
+    const current = getEntryById(id);
+    if (current === entry && current.url === source && youtubeDownloads.get(entry) === job) return current;
+  };
   const ytUrl = entry.originalUrl && isYouTubeUrl(entry.originalUrl) ? entry.originalUrl : entry.url;
-  console.log(`[downloadYouTube] starting: name="${name}", id=${id}`);
+  const videoId = youtubeVideoId(ytUrl);
+  if (!videoId) return;
+  const useDesktop = serverBase === undefined && isDesktop;
+  const useLocalWeb = serverBase === undefined && !useDesktop && !getConfiguredServerUrl() &&
+    typeof __NODESDEVIL_LOCAL_YOUTUBE__ !== "undefined" && __NODESDEVIL_LOCAL_YOUTUBE__;
+  serverBase ??= getServerUrl() ?? undefined;
+  youtubeDownloads.set(entry, job);
   entry.downloading = true;
   entry.error = undefined;
   entry.phase = "download";
-  entry.phasePercent = 0;
+  entry.phasePercent = undefined;
   save();
   try {
-    const res = await fetch(`${serverBase}/download?v=${encodeURIComponent(ytUrl)}`);
-    if (!res.ok) throw new Error(`Server returned ${res.status}`);
-    const data = await res.json() as { url: string; ready: boolean };
-    // Re-lookup by stable ID — entry may have been renamed or registry reloaded since the await
-    const current = getEntryById(id);
-    console.log(`[downloadYouTube] fetch complete: current entry name="${current?.name ?? "NOT FOUND"}"`);
-    if (!current) return; // entry was deleted while downloading
+    let data: { url: string; ready: boolean };
+    if (useDesktop) {
+      data = { url: await downloadDesktopYouTube(videoId), ready: true };
+    } else if (useLocalWeb) {
+      data = { url: await downloadLocalWebYouTube(videoId), ready: true };
+    } else {
+      if (!serverBase) throw new Error("Connect a media server in Server settings to import YouTube videos.");
+      const link = `https://www.youtube.com/watch?v=${videoId}`;
+      const res = await fetch(`${serverBase}/download?v=${encodeURIComponent(link)}`);
+      if (!res.ok) throw new Error(`Media server returned HTTP ${res.status}`);
+      data = await res.json();
+      if (typeof data?.url !== "string" || !data.url) throw new Error("Media server returned no video URL");
+    }
+    const current = currentEntry();
+    if (!current) return;
     current.originalUrl = ytUrl;
     current.url = data.url;
     current.type = "video";
+    current.unavailable = undefined;
     if (data.ready) {
       // Cache hit — server already had the transcoded file.
       current.downloading = false;
@@ -632,21 +762,22 @@ export async function downloadYouTube(name: string, serverBase?: string) {
       current.phasePercent = undefined;
       save();
       generateThumbnail(current);
-    } else {
+    } else if (serverBase) {
       // Download+transcode runs on the server; poll /ready for { phase, percent }.
       save();
       const stem = data.url.split('/').pop()?.replace(/\.mp4$/, '') ?? '';
-      pollTranscodeReady(id, stem, serverBase, { flag: "downloading", rawError: true, interval: 800 });
+      pollTranscodeReady(id, stem, serverBase, { flag: "downloading", rawError: true, interval: 800, expectedUrl: data.url });
     }
-  } catch (e: any) {
-    const current = getEntryById(id);
-    console.error(`[downloadYouTube] error for id=${id}:`, e);
+  } catch (error) {
+    const current = currentEntry();
     if (!current) return;
     current.downloading = false;
     current.phase = undefined;
     current.phasePercent = undefined;
-    current.error = e.message ?? "Download failed";
+    current.error = error instanceof Error ? error.message : String(error);
     save();
+  } finally {
+    if (youtubeDownloads.get(entry) === job) youtubeDownloads.delete(entry);
   }
 }
 
@@ -683,7 +814,7 @@ function captureThumbnail(source: HTMLVideoElement | HTMLImageElement, entry: Me
     // Decoded a frame → it's playable; clear any stale unavailable flag.
     if (entry.unavailable) entry.unavailable = false;
     // Persist thumbnail separately by ID — registry state lives in the URL, not localStorage.
-    try { localStorage.setItem(THUMB_STORAGE_PREFIX + entry.id, dataUrl); } catch { /* storage full */ }
+    cacheThumbnail(entry.id, dataUrl);
     save();
   } catch { /* tainted canvas or other failure, skip */ }
 }
@@ -698,14 +829,17 @@ function discardRemovedThumbnails() {
 }
 
 function generateThumbnail(entry: MediaEntry) {
-  thumbQueue.push(entry);
+  if (!thumbQueue.includes(entry)) thumbQueue.push(entry);
   processThumbQueue();
 }
 
 function processThumbQueue() {
   if (activeThumbnail || thumbQueue.length === 0) return;
   const entry = thumbQueue.shift()!;
-  const resolved = resolveUrl(entry.url);
+  const { url, type } = entry;
+  const start = entry.trim?.begin;
+  const isCurrent = () => entry.url === url && entry.type === type && entry.trim?.begin === start;
+  const resolved = resolveUrl(url);
   const isCrossOrigin = resolved.startsWith("http");
   const controller = new AbortController();
   const options = { signal: controller.signal };
@@ -722,7 +856,7 @@ function processThumbQueue() {
     processThumbQueue();
   }
 
-  if (entry.type === "video") {
+  if (type === "video") {
     const vid = document.createElement("video");
     if (isCrossOrigin) vid.crossOrigin = "anonymous";
     vid.muted = true;
@@ -735,20 +869,25 @@ function processThumbQueue() {
     };
 
     vid.addEventListener("loadeddata", () => {
+      if (!isCurrent()) return done();
       if (isFinite(vid.duration) && vid.duration > 0 && !entry.duration) {
         entry.duration = vid.duration;
         save();
       }
-      vid.currentTime = Math.min(1, vid.duration * 0.1);
-    }, options);
+      const time = start === undefined ? Math.min(1, vid.duration * 0.1) : start * vid.duration;
+      if (time === vid.currentTime) {
+        captureThumbnail(vid, entry);
+        done();
+      } else vid.currentTime = time;
+    }, { ...options, once: true });
     vid.addEventListener("seeked", () => {
-      captureThumbnail(vid, entry);
+      if (isCurrent()) captureThumbnail(vid, entry);
       done();
     }, options);
     vid.addEventListener("error", () => {
       // The browser couldn't decode a single frame — it won't play either
       // (unsupported codec like 10-bit HEVC, corrupt file, or dead URL). Flag it.
-      if (!entry.unavailable) { entry.unavailable = true; save(); }
+      if (isCurrent() && !entry.unavailable) { entry.unavailable = true; save(); }
       done();
     }, options);
     vid.src = resolved;
@@ -757,11 +896,11 @@ function processThumbQueue() {
     if (isCrossOrigin) img.crossOrigin = "anonymous";
     releaseSource = () => img.removeAttribute("src");
     img.addEventListener("load", () => {
-      captureThumbnail(img, entry);
+      if (isCurrent()) captureThumbnail(img, entry);
       done();
     }, options);
     img.addEventListener("error", () => {
-      if (!entry.unavailable) { entry.unavailable = true; save(); }
+      if (isCurrent() && !entry.unavailable) { entry.unavailable = true; save(); }
       done();
     }, options);
     img.src = resolved;

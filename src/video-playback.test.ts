@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { computeExpectedTime, computeLoopLen, detectLoopWrap, computeDrift, toLoopOffset, computeEffectiveRate, renderVideoFrame, type VideoEl } from "./video-playback";
 import { createVideoState } from "./video-element-state";
+import { computeExpectedFromEvent } from "./video-pool";
 
 /** Create a mock video element for stateful playback tests. */
 function mockVideoEl(opts: { duration: number; currentTime?: number }): VideoEl {
@@ -365,6 +366,18 @@ describe("renderVideoFrame: inverted range stateful behavior", () => {
 });
 
 describe("renderVideoFrame stateful behavior", () => {
+  it("seeks within the saved trim when the video reaches the end of the clip", () => {
+    const el = mockVideoEl({ duration: 10, currentTime: 0 });
+    const ev = { _mediaTrim: { begin: 0.25, end: 0.75 } };
+    renderVideoFrame({ ev, el, currentCycle: 0, eventBegin: 0, cps: 1 });
+    expect(el.currentTime).toBeCloseTo(2.5);
+
+    el.currentTime = 7.6;
+    renderVideoFrame({ ev, el, currentCycle: 5.2, eventBegin: 0, cps: 1 });
+    expect(el.currentTime).toBeCloseTo(2.7);
+    expect(computeExpectedFromEvent(ev, 5.2, 0, 1, 10)).toBeCloseTo(el.currentTime);
+  });
+
   const cps = 0.5;
 
   it("seeks to correct position on loop wrap", () => {

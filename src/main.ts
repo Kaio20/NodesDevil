@@ -31,8 +31,10 @@ import { NodeEditor } from "./node-editor";
 import { compileLiveGraph, mediaUrl, NodePreviews, readLiveGraph, registerLiveGraph } from "./node-runtime";
 import { NodeMotions, NodeTime, NodeTransport } from "./node-transport";
 import { NodeProjection } from "./node-projection";
-import { loadNodes, parseProject, saveNodes, serializeProject, type NodeProject, type NodeSession } from "./node-session";
-import { openProjectFile, saveProjectFile } from "./project-files";
+import { loadNodes, saveNodes, type NodeProject, type NodeSession, type OutputCycle } from "./node-session";
+import { openTabFile, saveTabFile } from "./project-files";
+import { prepareTabArchive, readTab } from "./tab-archive";
+import { restoreTabMedia } from "./tab-media-store";
 import { createExampleGraph } from "./node-examples";
 import { loadExampleMedia } from "./media-loader";
 import { loadTextureLibrary, onTextureLibraryChange } from "./texture-library";
@@ -315,9 +317,23 @@ const urlState = loadFromUrl();
 const desktopCodeKey = "nodesdevil-desktop-code";
 const desktopModeKey = "nodesdevil-desktop-mode";
 const savedNodes = loadNodes();
+await restoreTabMedia((urlState?.media ?? savedNodes?.media ?? []).map(entry => entry.url))
+  .catch(error => warn(`Tab media could not be restored: ${String(error)}`));
+const savedProjectContents = new WeakMap<NodeProject, string>();
+function projectContent({ draft }: NodeProject) {
+  return JSON.stringify(draft);
+}
+function setProjectSaved(project: NodeProject, saved?: string) {
+  const content = projectContent(project);
+  savedProjectContents.set(project, saved ?? content);
+  project.dirty = saved !== undefined && content !== saved;
+}
+
 function newProject(name: string): NodeProject {
   const draft = starterGraph();
-  return { id: crypto.randomUUID(), name, draft, view: { x: 0, y: 0, zoom: 1, previews: [draft.nodes[0].id] } };
+  const project = { id: crypto.randomUUID(), name, draft, dirty: false, view: { x: 0, y: 0, zoom: 1, previews: [draft.nodes[0].id] } };
+  setProjectSaved(project);
+  return project;
 }
 const initialProject = savedNodes?.active ?? newProject("Project 1");
 const session: NodeSession = savedNodes ?? {
@@ -325,8 +341,11 @@ const session: NodeSession = savedNodes ?? {
   active: initialProject,
   media: [],
 };
+for (const project of savedNodes?.projects ?? []) {
+  if (!project.dirty) setProjectSaved(project);
+}
 let confirmedFloatGraph: Graph | undefined;
-function timeNodeIds(...graphs: (Graph | undefined)[]) {
+function timeNodeIds(...graphs: (Graph | null | undefined)[]) {
   return new Set(graphs.flatMap(graph => graph?.nodes.filter(node => node.kind === "time").map(node => node.id) ?? []));
 }
 function syncPreviewTime(now: number, restart = false) {
@@ -392,13 +411,17 @@ function refreshProjectTabs(focus = false) {
   nodeEditor.showProjectTabs(session.projects, session.active, session.output, focus);
 }
 
-function selectProject(project: NodeProject) {
-  if (project === session.active) return;
+function activateProject(project: NodeProject) {
   nodeEditor.showProject(project);
   session.active = project;
   const now = performance.now();
   syncPreviewTime(now, true);
   if (project === session.output) previewTime.alignNodes(timeNodeIds(session.live), liveTime, now);
+}
+
+function selectProject(project: NodeProject) {
+  if (project === session.active) return;
+  activateProject(project);
   refreshProjectTabs(true);
   saveWorkspace();
 }
@@ -406,55 +429,123 @@ function selectProject(project: NodeProject) {
 function addProject(project: NodeProject) {
   session.projects.push(project);
   selectProject(project);
+  scheduleProjectCycle();
 }
 
 let nextProjectNumber = 2;
-function createProject() {
+function untitledProject() {
   while (session.projects.some(project => project.name === `Project ${nextProjectNumber}`)) nextProjectNumber++;
-  addProject(newProject(`Project ${nextProjectNumber++}`));
+  return newProject(`Project ${nextProjectNumber++}`);
 }
 
 let projectDialogOpen = false;
-function projectName(filename: string) {
-  return filename.replace(/\.txt$/i, "").trim() || "Project";
+let closingProject = false;
+let cycleTimer: number | undefined;
+
+function scheduleProjectCycle(restart = false) {
+  const { output, projects } = session;
+  const cycle = mode === "nodes" && projects.length > 1 ? session.outputCycle : undefined;
+  if (restart || !cycle?.enabled) {
+    window.clearTimeout(cycleTimer);
+    cycleTimer = undefined;
+  }
+  if (!output || !cycle?.enabled || cycleTimer !== undefined) return;
+  cycleTimer = window.setTimeout(() => {
+    cycleTimer = undefined;
+    const next = projects[(projects.indexOf(output) + 1) % projects.length];
+    const error = nodeEditor.run(next.draft, false, next.view);
+    if (error) nodeEditor.showProjectError(`Cycle could not run “${next.name}”. ${error.message}`, "cycle");
+  }, cycle.seconds * 1000);
 }
 
-async function saveProject() {
-  if (projectDialogOpen) return;
+function setOutputCycle(cycle: OutputCycle) {
+  const previous = session.outputCycle;
+  session.outputCycle = cycle;
+  nodeEditor.clearProjectError("cycle");
+  saveWorkspace();
+  if (previous?.enabled !== cycle.enabled || previous?.seconds !== cycle.seconds) {
+    scheduleProjectCycle(true);
+  }
+}
+
+function projectName(filename: string) {
+  return filename.replace(/\.(zip|txt)$/i, "").trim() || "Tab";
+}
+
+async function saveProject(project = session.active) {
+  if (projectDialogOpen) return false;
   projectDialogOpen = true;
-  const project = session.active;
   try {
-    nodeEditor.clearProjectFileError();
-    const text = serializeProject(project, persistableMedia(getAllEntries()));
-    const file = await saveProjectFile(project.name, text);
-    if (file) {
-      project.name = projectName(file);
-      refreshProjectTabs();
-      saveWorkspace();
-    }
+    nodeEditor.clearProjectError();
+    const snapshot = projectContent(project);
+    const file = await saveTabFile(project.name, prepareTabArchive(project));
+    if (!file) return false;
+    project.name = projectName(file);
+    setProjectSaved(project, snapshot);
+    refreshProjectTabs();
+    saveWorkspace();
+    return true;
   } catch (error) {
-    nodeEditor.showProjectFileError(`Could not save project. ${error instanceof Error ? error.message : String(error)}`);
+    nodeEditor.showProjectError(`Could not save tab. ${error instanceof Error ? error.message : String(error)}`);
+    return false;
   } finally { projectDialogOpen = false; }
 }
 
-async function loadProject() {
+async function closeProject(project: NodeProject) {
+  if (closingProject || projectDialogOpen) return;
+  closingProject = true;
+  try {
+    if (project.dirty) {
+      const choice = await nodeEditor.confirmProjectClose(project.name);
+      if (choice === "cancel") return;
+      if (choice === "save" && (!(await saveProject(project)) || project.dirty)) return;
+    }
+
+    const index = session.projects.indexOf(project);
+    if (session.active === project) {
+      if (session.projects.length === 1) session.projects.push(untitledProject());
+      activateProject(session.projects[index + 1] ?? session.projects[index - 1]);
+    }
+    session.projects.splice(index, 1);
+    if (session.output === project) {
+      session.output = undefined;
+      session.live = null;
+      confirmedFloatGraph = undefined;
+      evalController.hush();
+      const now = performance.now();
+      liveControls.floats.bind(new Map(), graphTimeUpdates(session.active.draft), 0, now);
+      liveTime.trackNodes(new Set(), now);
+      liveMotions = new NodeMotions(liveTime);
+      previews.refreshSceneSnapshot();
+      syncPreviewTime(now);
+      nodeEditor.clearOutput();
+    }
+    refreshProjectTabs(true);
+    saveWorkspace();
+  } finally {
+    closingProject = false;
+    scheduleProjectCycle();
+  }
+}
+
+async function importTab() {
   if (projectDialogOpen) return;
   projectDialogOpen = true;
   try {
-    nodeEditor.clearProjectFileError();
-    const file = await openProjectFile();
+    nodeEditor.clearProjectError();
+    const file = await openTabFile();
     if (!file) return;
-    const project = parseProject(file.text);
-    if (!project) throw new Error("The file is not a valid NodesDevil project.");
-    const { media, ...document } = project;
-    importNodeMedia(media);
-    addProject({ id: crypto.randomUUID(), name: projectName(file.name), ...document });
+    const document = await readTab(file).finally(() => file.close?.().catch(() => undefined));
+    const loaded = { id: crypto.randomUUID(), name: projectName(file.name), dirty: false, ...document };
+    setProjectSaved(loaded);
+    addProject(loaded);
   } catch (error) {
-    nodeEditor.showProjectFileError(`Could not load project. ${error instanceof Error ? error.message : String(error)}`);
+    nodeEditor.showProjectError(`Could not import tab. ${error instanceof Error ? error.message : String(error)}`);
   } finally { projectDialogOpen = false; }
 }
 
 function showWorkspace(next: typeof mode) {
+  const switched = mode !== next;
   mode = next;
   if (isDesktop) {
     try { localStorage.setItem(desktopModeKey, mode); }
@@ -474,6 +565,7 @@ function showWorkspace(next: typeof mode) {
     codeEditor.focus();
   }
   measureSidebar();
+  if (switched) scheduleProjectCycle();
 }
 
 const nodeEditor = new NodeEditor(nodeHost, {
@@ -481,7 +573,10 @@ const nodeEditor = new NodeEditor(nodeHost, {
   view: session.active.view,
   save: (graph, view) => {
     const project = session.projects.find(project => project.view === view)!;
-    project.draft = graph;
+    if (project.draft !== graph) {
+      project.draft = graph;
+      project.dirty = projectContent(project) !== savedProjectContents.get(project);
+    }
     if (project === session.active) syncPreviewTime(performance.now());
     saveWorkspace();
   },
@@ -547,7 +642,7 @@ const nodeEditor = new NodeEditor(nodeHost, {
   },
   run: (graph, restart, view) => {
     const project = session.projects.find(project => project.view === view)!;
-    restart ||= session.output !== undefined && session.output !== project;
+    restart ||= session.output !== project;
     try {
       const now = performance.now();
       const phase = cpsController.tick(now);
@@ -577,17 +672,22 @@ const nodeEditor = new NodeEditor(nodeHost, {
       confirmedFloatGraph = graph;
       if (session.output !== project) {
         session.output = project;
-        refreshProjectTabs();
+        nodeEditor.updateProjectOutput(project);
       }
       syncPreviewTime(now, restart && session.active === project);
       if (session.active === project) previewTime.alignNodes(activeTimeNodes, liveTime, now);
+      nodeEditor.clearProjectError("cycle");
       saveWorkspace();
+      scheduleProjectCycle(true);
       return null;
     } catch (error) {
       return error instanceof Error ? error : new Error(String(error));
     }
   },
-  projects: { select: selectProject, create: createProject, save: saveProject, load: loadProject },
+  projects: {
+    select: selectProject, close: closeProject, create: () => addProject(untitledProject()), save: saveProject, load: importTab,
+    getCycle: () => session.outputCycle, setCycle: setOutputCycle,
+  },
   openReference: entry => sidebarControls.openReference(entry),
   openOutput: () => projection.open(),
   bindProjectionToggle: button => projection.bindToggle(button),
@@ -622,6 +722,10 @@ onTextureLibraryChange(() => nodeEditor.mediaChanged());
 onFftConfigChange(saveWorkspace);
 showWorkspace(mode);
 refreshProjectTabs();
-if (mode === "nodes") nodeEditor.run(session.live ?? (savedNodes ? starterGraph() : initialProject.draft), false, session.output?.view);
+if (mode === "nodes") {
+  if (session.live === null) nodeEditor.clearOutput();
+  else if (session.outputCycle?.enabled === false && session.output !== session.active) nodeEditor.run();
+  else nodeEditor.run(session.live ?? (savedNodes ? starterGraph() : initialProject.draft), false, session.output?.view);
+}
 window.addEventListener("pagehide", () => previews.dispose());
 scheduleFrame();

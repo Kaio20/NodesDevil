@@ -116,14 +116,17 @@ async function checkLiveControls(page) {
     ],
     variables: [],
   };
-  await page.evaluate(graph => {
-    const key = "nodesdevil-session-v1";
-    const session = JSON.parse(localStorage.getItem(key));
-    localStorage.setItem(key, JSON.stringify({
-      ...session, draft: graph, live: graph, view: { x: 0, y: 0, zoom: 0.75, previews: ["memory", "sum", "button"] },
-    }));
+  const session = await page.evaluate(graph => ({
+    ...JSON.parse(localStorage.getItem("nodesdevil-session-v1")),
+    draft: graph, live: graph, view: { x: 0, y: 0, zoom: 0.75, previews: ["memory", "sum", "button"] },
+  }), graph);
+  // Seed the new document after the old workspace has finished saving.
+  await page.context().addInitScript(({ origin, session }) => {
+    if (location.origin !== origin || sessionStorage.getItem("nodesdevil-smoke-seeded")) return;
+    sessionStorage.setItem("nodesdevil-smoke-seeded", "1");
+    localStorage.setItem("nodesdevil-session-v1", JSON.stringify(session));
     localStorage.setItem("nodesdevil-desktop-mode", "nodes");
-  }, graph);
+  }, { origin: new URL(page.url()).origin, session });
   await page.reload();
   const waitValue = (id, value) => page.waitForFunction(({ id, value }) =>
     document.querySelector(`[data-node-id="${id}"] .nd-preview-status`)?.textContent === String(value), { id, value });

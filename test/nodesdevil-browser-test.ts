@@ -990,6 +990,7 @@ try {
   assert.equal(await creator.count(), 0);
   const combinedVariable = page.locator(`[data-node-id="${creatorId}"][data-kind="variable"]`);
   assert.deepEqual(await combinedVariable.evaluate(node => [(node as HTMLElement).style.left, (node as HTMLElement).style.top]), creatorPosition);
+  assert.equal(await combinedVariable.locator(".nd-node-title").textContent(), "Set Enabled");
   assert.equal(await combinedVariable.getByRole("combobox", { name: "Variable" }).innerText(), "Enabled");
   assert.equal(await combinedVariable.getByRole("button", { name: "Variable Get Value output (boolean)", exact: true }).count(), 1);
   assert.equal(await combinedVariable.getByRole("button", { name: "Variable Set Value (boolean)", exact: true }).count(), 1);
@@ -1055,7 +1056,9 @@ try {
     ["÷", "Divide"], ["∶", "Divide"], ["%", "Remainder"], [" * ", "Multiply"],
   ]) {
     await cableSearch.fill(symbol);
-    assert.equal(await nodeResults.getByRole("button").first().getAttribute("data-tooltip"), label);
+    const operationTip = await nodeResults.getByRole("button").first().getAttribute("data-tooltip");
+    assert.equal(operationTip?.split("\n")[0], label);
+    assert.match(operationTip ?? "", label === "Add" ? /Float, Color, Image, Text/ : /Accepts Float/);
   }
   await nodeResults.getByRole("button", { name: "Blend · Multiply", exact: true }).waitFor();
   await cableSearch.press("Enter");
@@ -1093,7 +1096,7 @@ try {
   await nodeResults.getByRole("button", { name: "Get Variables", exact: true }).click();
   const getter = page.locator('[data-kind="variable"]').last();
   await choose(getter, getter.getByRole("combobox", { name: "Variable" }), "Enabled");
-  assert.equal(await getter.locator(".nd-node-title").textContent(), "Get Enabled");
+  assert.equal(await getter.locator(".nd-node-title").textContent(), "Enabled");
   assert.equal(await getter.locator(".nd-port-out").innerText(), "Get Value");
   assert.equal(await getter.locator('[data-input="value"]').count(), 0);
 
@@ -1106,8 +1109,8 @@ try {
   const variableTitle = setter.locator(".nd-node-title");
   const variableInput = setter.getByRole("button", { name: "Variable Set Value (boolean)", exact: true });
   assert.equal(await variableTitle.textContent(), "Set Enabled");
-  assert.equal(await setter.locator(".nd-port-row").innerText(), "Set Value");
-  assert.equal(await setter.locator(".nd-port-out").count(), 0);
+  assert.equal(await setter.locator(".nd-port-row:not(.nd-port-out)").innerText(), "Set Value");
+  assert.equal(await setter.getByRole("button", { name: "Variable Get Value output (boolean)", exact: true }).count(), 1);
   const manualValue = setter.getByRole("checkbox", { name: "Set Value" });
   const sharedValue = combinedVariable.getByRole("checkbox", { name: "Set Value" });
   assert.equal(await manualValue.isChecked(), false);

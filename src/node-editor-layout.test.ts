@@ -1,7 +1,8 @@
 import { page, userEvent } from "vitest/browser";
 import { expect, it } from "vitest";
+import { addMedia, removeMedia } from "./media-registry";
 import { NodeEditor } from "./node-editor";
-import { cableInput, makeNode, type Graph, type GraphNode } from "./node-graph";
+import { cableInput, listInputId, makeNode, type Graph, type GraphNode } from "./node-graph";
 import "./nodesdevil.css";
 
 function mountEditor(initial: Graph) {
@@ -28,6 +29,33 @@ function mountEditor(initial: Graph) {
     .click({ position: { x: 4, y: 10 }, modifiers: shift ? ["Shift"] : [] });
   return { host, editor, card, port, select, get graph() { return graph; } };
 }
+
+it("truncates long media names within their cards and keeps the full name in the tooltip", () => {
+  const clip = addMedia("/long-clip.mp4", "LongEventRecording".repeat(12) + ".mp4", "video", "videos", "/thumbnail.png");
+  const image = addMedia("/long-texture.png", "LongTextureFilename".repeat(12) + ".png", "image", "textures", "/thumbnail.png");
+  const video = makeNode("video", 40, 40, { [listInputId("video", 0)]: clip.id });
+  const media = makeNode("media", 280, 40, { media: clip.id });
+  const texture = makeNode("texture", 520, 40, { media: image.id });
+  const { host, card } = mountEditor({ nodes: [video, media, texture], edges: [], variables: [] });
+  try {
+    for (const [node, name] of [[video, clip.name], [media, clip.name], [texture, image.name]] as const) {
+      const bounds = card(node).getBoundingClientRect();
+      const trigger = card(node).querySelector<HTMLElement>(".nd-choice-trigger")!;
+      const selection = trigger.querySelector<HTMLElement>(".nd-choice-selection")!;
+      const triggerBounds = trigger.getBoundingClientRect();
+      expect(triggerBounds.left).toBeGreaterThan(bounds.left);
+      expect(triggerBounds.right).toBeLessThan(bounds.right);
+      expect(selection.clientWidth).toBeGreaterThan(0);
+      expect(selection.scrollWidth).toBeGreaterThan(selection.clientWidth);
+      expect(getComputedStyle(selection).textOverflow).toBe("ellipsis");
+      expect(trigger.dataset.tooltip?.split("\n")[0]).toBe(name);
+    }
+  } finally {
+    host.remove();
+    removeMedia(clip.name);
+    removeMedia(image.name);
+  }
+});
 
 it("lays out branches from left to right with a straight main path and one undo step", async () => {
   const source = makeNode("testCard", 440, 290);

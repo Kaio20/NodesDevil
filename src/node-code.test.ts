@@ -36,12 +36,16 @@ describe("PicoDevil node export", () => {
       variables: [{ id: "amount", name: "Amount", type: "number", value: 0.25 }],
     };
     const view = { x: 0, y: 0, zoom: 1, previews: [] };
-    const restored = parseProject(serializeProject({ id: "test", name: "Test", draft, view }, []))!.draft;
+    const connected = withEdge(draft, { from: setter.id, to: position.id, input: "y" });
+    expect(connected).toBeDefined();
+    const restored = parseProject(serializeProject({ id: "test", name: "Test", draft: connected!, view }, []))!.draft;
     const wired = withEdge(restored, { from: constant.id, to: setter.id, input: "value" })!;
     for (const [graph, expected] of [[restored, 0.25], [wired, 0]] as const) {
       expect(readLiveGraph(graph)(getter.id)).toBe(expected);
       const code = exportNodeCode(graph, []);
-      expect(runExport(code)[0].queryArc(0, 0)[0].value.x).toBe(expected);
+      for (const screen of [...runExport(code), ...compileLiveGraph(graph).screens]) {
+        expect(screen.queryArc(0, 0)[0].value).toMatchObject({ x: expected, y: expected });
+      }
     }
   });
 
@@ -287,6 +291,49 @@ describe("PicoDevil node export", () => {
     for (const cycle of [0, 0.25, 0.5, 0.75]) {
       const result = screen.queryArc(cycle, cycle)[0].value;
       expect({ colorAlpha: 1, ...result }).toEqual(reference.queryArc(cycle, cycle)[0].value);
+    }
+  });
+
+  it("applies position, rotation, and scale together in live graphs and code exports", () => {
+    const source = makeNode("color", 0, 0);
+    const transform = makeNode("transform", 0, 0, {
+      positionY: 0.75, rotateX: 0.125, rotateY: -0.125, rotateZ: 0.25, scale: 0.8, scaleY: 0,
+    });
+    const positions = makeNode("numberPattern", 0, 0, { pattern: "0.25 0.75" });
+    const output = makeNode("output", 0, 0);
+    const graph: Graph = {
+      nodes: [source, transform, positions, output], variables: [],
+      edges: [
+        { from: source.id, to: transform.id, input: "image" },
+        { from: positions.id, to: transform.id, input: "positionX" },
+        { from: transform.id, to: output.id, input: "image" },
+      ],
+    };
+
+    const saved = serializeProject({
+      id: "transform-test", name: "Transform", draft: graph, dirty: false,
+      view: { x: 0, y: 0, zoom: 1, previews: [] },
+    }, []);
+    const restored = parseProject(saved)!.draft;
+    const code = exportNodeCode(restored, []);
+    expect(code).not.toContain("nodeGraph");
+    const [exported] = runExport(code);
+    const [live] = compileLiveGraph(restored).screens;
+    for (const screen of [exported, live]) {
+      expect(screen.queryArc(0.25, 0.25)[0].value).toMatchObject({
+        x: 0.25, y: 0.75, rotateX: 0.125, rotateY: -0.125, rotateZ: 0.25, scaleX: 0.8, scaleY: 0,
+      });
+      expect(screen.queryArc(0.75, 0.75)[0].value.x).toBe(0.75);
+    }
+
+    transform.data = {};
+    graph.edges.splice(1, 1);
+    const [defaultExport] = runExport(exportNodeCode(graph, []));
+    const [defaultLive] = compileLiveGraph(graph).screens;
+    for (const screen of [defaultExport, defaultLive]) {
+      expect(screen.queryArc(0, 0)[0].value).toMatchObject({
+        x: 0.5, y: 0.5, rotateZ: 0, scaleX: 1, scaleY: 1,
+      });
     }
   });
 

@@ -1,7 +1,7 @@
 import {
-  getAllEntries, addMedia, removeMedia, renameMedia, updateUrl, updateEntry,
+  getAllEntries, addMedia, duplicateVideo, removeMedia, renameMedia, updateUrl, updateEntry,
   isYouTubeUrl, downloadYouTube, exportAll, importAll, clearAll, setOnChange,
-  uploadToServer, addFromServer, missingFromServer, guessTypeFromFile, isTexture, mediaNodeDrop, moveMediaBefore,
+  uploadToServer, addFromServer, missingFromServer, guessTypeFromFile, isTexture, mediaNodeDrop, moveMediaBefore, moveImagesToTextures,
   type MediaCollection, type MediaEntry, type SourceItem,
 } from "./media-registry";
 import { getServerUrl, getServerStatus, resolveUrl, subscribe as subscribeServer } from "./server-config";
@@ -13,10 +13,11 @@ import {
 import { makeThumbCell, cellKey, insertName } from "./thumbs";
 import { ignoreDropClick, liftMediaThumbnail, sidebarDrop } from "./node-sidebar-drag";
 import { attachCatalogTextureDrag, makeCatalogTextureCell, makeTextureCatalog } from "./texture-catalog";
-import { getTexturePacks, useCatalogTexture, type CatalogTexture } from "./texture-library";
+import { addPicodevilTexturePack, getTexturePacks, useCatalogTexture, type CatalogTexture } from "./texture-library";
 import type { NodeDrop } from "./node-graph";
 import { phosphorIcon } from "./icons";
 import { isDesktop, copyMediaToLibrary, canPrepareMedia, prepareDesktopMedia, cancelDesktopPreparation } from "./desktop-media";
+import { openMediaTrim } from "./media-trim-dialog";
 
 type ViewMode = "edit" | "view";
 const FLIP_MS = 300;
@@ -84,16 +85,21 @@ function measureFlipRects(container: HTMLElement): Map<string, DOMRect> {
 
 /** Curated starter media, hosted on the static CDN (sources.json import/export shape). */
 const DEFAULTS_URL = "https://videoclip.picodevil.com/sources.json";
-/** The fetched defaults list, or null until the one-shot fetch resolves (or fails). */
-let defaultSources: SourceItem[] | null = null;
+function isDefaultTexture(item: SourceItem): boolean {
+  return Boolean(item?.url && (item.type === undefined || item.type === "image") && /\.png(?:[?#]|$)/i.test(item.url));
+}
+
+let defaultVideoSources: SourceItem[] = [];
 let defaultSourcesRequest: Promise<SourceItem[]> | undefined;
 
 export async function loadExampleMedia(names: readonly string[]) {
   if (names.length === 0) return;
-  const sources = defaultSources ?? await defaultSourcesRequest ?? [];
+  const sources = await defaultSourcesRequest ?? [];
   const present = new Set(getAllEntries().map(entry => entry.name));
   const wanted = new Set(names);
-  addFromServer(sources.filter(item => item.name && wanted.has(item.name) && !present.has(item.name)), "videos");
+  const missing = sources.filter(item => item?.name && wanted.has(item.name) && !present.has(item.name));
+  addFromServer(missing.filter(item => !isDefaultTexture(item)), "videos");
+  addFromServer(missing.filter(isDefaultTexture), "textures");
 }
 
 /**
@@ -131,14 +137,20 @@ export function setupMediaLoader(videos: HTMLElement, isFreshSession = false, te
     .then(res => res.ok ? res.json() : null)
     .then((items: unknown) => Array.isArray(items) ? items as SourceItem[] : [])
     .catch(() => []);
+  defaultVideoSources = [];
   void defaultSourcesRequest.then(items => {
-      if (items.length === 0) return;
-      defaultSources = items;
-      if (shouldAutoloadDefaults(isFreshSession, getAllEntries("videos").length)) {
-        addFromServer(defaultSources, "videos");
-      }
-      render();
-    });
+    if (items.length === 0) return;
+    const defaultTextures = items.filter(isDefaultTexture);
+    defaultVideoSources = items.filter(item => !isDefaultTexture(item));
+    const autoload = shouldAutoloadDefaults(isFreshSession, getAllEntries("videos").length);
+    addPicodevilTexturePack(defaultTextures);
+    moveImagesToTextures(new Set(defaultTextures.map(item => item.url)));
+    if (autoload) {
+      addFromServer(defaultVideoSources, "videos");
+      addFromServer(defaultTextures, "textures");
+    }
+    render();
+  });
 
   // Reconnect persisted webcam streams (screen captures need manual reconnect)
   reconnectStreams().then(render);
@@ -279,7 +291,8 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
 
     const list = container.querySelector<HTMLElement>("[data-list]")!;
     const grid = container.querySelector<HTMLElement>("[data-grid]")!;
-    const pack = query ? undefined : catalog?.selectedPack();
+    const selectedPack = catalog?.selectedPack();
+    const pack = query ? undefined : selectedPack;
     const editing = !pack && viewMode === "edit";
     list.style.display = editing ? "" : "none";
     grid.style.display = editing ? "none" : "";
@@ -419,6 +432,13 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
     addBtn.textContent = "Add";
     addBtn.className = "pd-btn";
     addBtn.title = "Open local media files";
+
+    function submitUrl(url: string) {
+      input.value = "";
+      updateSearch();
+      addUrl(url);
+    }
+
     addBtn.addEventListener("click", () => {
       const url = input.value.trim();
       if (!url) {
@@ -426,9 +446,7 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
         return;
       }
       if (!isMediaUrl(url)) return;
-      input.value = "";
-      updateSearch();
-      addUrl(url);
+      submitUrl(url);
     });
 
     cancelImport = document.createElement("button");
@@ -445,7 +463,21 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
       addBtn.title = value ? "Add media URL" : "Open local media files";
       render();
     }
-    input.addEventListener("input", updateSearch);
+    input.addEventListener("input", (event) => {
+      const url = input.value.trim();
+      if (event instanceof InputEvent && event.inputType === "insertFromPaste" && isYouTubeUrl(url)) {
+        submitUrl(url);
+      } else {
+        updateSearch();
+      }
+    });
+    input.addEventListener("paste", (event) => {
+      const clipboard = event.clipboardData;
+      const url = clipboard?.getData("text/plain").trim() || clipboard?.getData("text/uri-list").trim();
+      if (!url || !isYouTubeUrl(url)) return;
+      event.preventDefault();
+      submitUrl(url);
+    });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.isComposing && input.value.trim()) addBtn.click();
     });
@@ -538,7 +570,7 @@ function createMediaTab(container: HTMLElement, collection: MediaCollection) {
 
     // "Defaults" (left group) — only when the fetched defaults contain media not
     // already loaded. Disappears once everything's been pulled in.
-    const missingDefaults = collection === "videos" && defaultSources ? missingFromServer(defaultSources, collection) : [];
+    const missingDefaults = collection === "videos" ? missingFromServer(defaultVideoSources, collection) : [];
     if (missingDefaults.length > 0) {
       leftGroup.appendChild(makeFooterBtn("Defaults", () => {
         const added = addFromServer(missingDefaults, collection);
@@ -636,6 +668,7 @@ export function entryRenderKey(entry: MediaEntry): string {
     entry.url,
     entry.type ?? "",
     entry.thumbnail ?? "",
+    String(!!entry.trim),
     String(!!entry.downloading),
     String(!!entry.uploading),
     String(!!entry.preparing),
@@ -1036,6 +1069,30 @@ function makeRow(entry: MediaEntry, texture?: CatalogTexture): HTMLElement {
       }
     });
     row.appendChild(urlInput);
+
+    if (entry.type === "video" && (entry.collection ?? "videos") === "videos") {
+      const trim = document.createElement("button");
+      trim.type = "button";
+      trim.className = "vid-btn-trim";
+      trim.classList.toggle("is-trimmed", !!entry.trim);
+      trim.append(phosphorIcon("axe"));
+      trim.title = entry.trim ? "Edit video trim" : "Trim video";
+      trim.setAttribute("aria-label", `Trim ${entry.name}`);
+      trim.setAttribute("aria-haspopup", "dialog");
+      trim.disabled = !entry.url || !!(entry.uploading || entry.downloading || entry.preparing || entry.unavailable || isYouTubeUrl(entry.url));
+      trim.addEventListener("click", () => openMediaTrim(entry));
+      row.appendChild(trim);
+
+      const duplicate = document.createElement("button");
+      duplicate.type = "button";
+      duplicate.className = "vid-btn-duplicate";
+      duplicate.append(phosphorIcon("copy"));
+      duplicate.title = "Duplicate video";
+      duplicate.setAttribute("aria-label", `Duplicate ${entry.name}`);
+      duplicate.disabled = !entry.url || !!(entry.uploading || entry.downloading);
+      duplicate.addEventListener("click", () => duplicateVideo(entry));
+      row.appendChild(duplicate);
+    }
 
     if (entry.type === "video" && (entry.preparing || canPrepareMedia(entry.url))) {
       const prepare = document.createElement("button");

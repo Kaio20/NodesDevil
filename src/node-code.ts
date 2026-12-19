@@ -23,8 +23,9 @@ function portableMedia(entry: MediaEntry) {
 function graphCall(name: string, graph: Graph, media: readonly MediaEntry[]) {
   const namedSources = graph.nodes.some(node => node.kind === "screen");
   const sourceIds = new Set(graph.nodes.flatMap(node => node.kind === "media" || node.kind === "texture" ? [node.data.media] : []));
-  const sources = media.filter(entry => portableMedia(entry) && (namedSources || sourceIds.has(entry.id)))
-    .map(({ id, name, url, type, collection }) => ({ id, name, url, type, collection }));
+  const hasVideoNodes = graph.nodes.some(node => node.kind === "video");
+  const sources = media.filter(entry => portableMedia(entry) && (namedSources || sourceIds.has(entry.id) || (hasVideoNodes && entry.trim)))
+    .map(({ id, name, url, type, collection, trim }) => ({ id, name, url, type, collection, trim }));
   const list = (items: readonly object[], indent: string) => items.length
     ? `[\n${items.map(item => `${indent}  ${codeLiteral(item)},\n`).join("")}${indent}]` : "[]";
   const settings = (["tempo", "tempoRate", "timeUpdates"] as const)
@@ -248,6 +249,14 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
     const effect = (name: string, ...args: (Expression | undefined)[]) => method(image(), name, ...args);
     const signal = (name: string, ...args: Expression[]) => method(reified(required("signal")), name, ...args);
     const value = () => required("value");
+    const scaleImage = (source: Expression, uniform: Expression, x?: Expression, y?: Expression) =>
+      x || y ? method(method(source, "scaleX", x ?? uniform), "scaleY", y ?? uniform) : method(source, "scale", uniform);
+    const rotateImage = (source: Expression, z: Expression, x?: Expression, y?: Expression) => {
+      let result = method(source, "rotateZ", z);
+      if (x) result = method(result, "rotateX", x);
+      if (y) result = method(result, "rotateY", y);
+      return result;
+    };
 
     if (isFontVariation(node.kind)) {
       let result = image();
@@ -429,16 +438,12 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
       case "circle": return effect(mode === "place" ? "circle" : "circleMod", required("radius"), required("offset"),
         bounded(input("count"), 128), input("index"));
       case "scroll": return effect("scroll", required("x"), required("y"));
-      case "scale": {
-        const x = input("x"), y = input("y");
-        return x || y ? method(effect("scaleX", x ?? value()), "scaleY", y ?? value()) : effect("scale", value());
-      }
-      case "rotate": {
-        let result = effect("rotateZ", value());
-        const x = input("x"), y = input("y");
-        if (x) result = method(result, "rotateX", x);
-        if (y) result = method(result, "rotateY", y);
-        return result;
+      case "scale": return scaleImage(image(), value(), input("x"), input("y"));
+      case "rotate": return rotateImage(image(), value(), input("x"), input("y"));
+      case "transform": {
+        const positioned = method(effect("x", required("positionX")), "y", required("positionY"));
+        const rotated = rotateImage(positioned, required("rotateZ"), input("rotateX"), input("rotateY"));
+        return scaleImage(rotated, required("scale"), input("scaleX"), input("scaleY"));
       }
       case "fit": return effect("objectfit", required("mode"));
       case "crop": return effect("crop", required("x"), required("y"), required("width"), required("height"));
@@ -525,7 +530,8 @@ export function exportNodeCode(draft: Graph, media: readonly MediaEntry[]): stri
   }
 
   const setup = [...nativeMedia].filter(portableMedia).map(entry =>
-    format(invoke(entry.type === "image" ? "loadImage" : "loadVideo", literal(entry.name), literal(entry.url))));
+    format(invoke(entry.type === "image" ? "loadImage" : "loadVideo", literal(entry.name), literal(entry.url),
+      ...(entry.trim ? [literal(entry.trim)] : []))));
   if (fallbackNodes.size) {
     const fragment = {
       nodes: graph.nodes.filter(node => fallbackNodes.has(node.id)).map(node => ({ ...node, x: 0, y: 0 })),

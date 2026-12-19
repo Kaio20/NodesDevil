@@ -4,6 +4,12 @@ import {
 } from "./color-value";
 import { trackPointerDrag } from "./node-number-input";
 import { bindInputSelection } from "./node-input-selection";
+import { desktopCore } from "./desktop-media";
+import { phosphorIcon } from "./icons";
+
+type ScreenEyeDropper = new () => {
+  open(options: { signal: AbortSignal }): Promise<{ sRGBHex: string }>;
+};
 
 const recentKey = "nodesdevil-recent-colors";
 const recentLimit = 8;
@@ -83,6 +89,18 @@ export function colorField(initial: ColorValue | undefined, label: string, commi
   hex.maxLength = rgbOnly ? 7 : 9;
   hex.title = rgbOnly ? "Hex RGB" : "Hex RGB or RGBA";
   hexLabel.append("Hex", hex);
+  const hexControls = document.createElement("div");
+  hexControls.className = "nd-color-hex-controls";
+  const eyedropper = colorButton("Pick color from screen", "nd-button nd-color-eyedropper");
+  eyedropper.append(phosphorIcon("eyedropper"));
+  const browserPicker = (window as Window & { EyeDropper?: ScreenEyeDropper }).EyeDropper;
+  eyedropper.disabled = !desktopCore && !browserPicker;
+  eyedropper.title = eyedropper.disabled ? "Screen color picking is unavailable in this browser" : "Pick color from screen";
+  const pickStatus = document.createElement("span");
+  pickStatus.className = "nd-color-pick-status";
+  pickStatus.setAttribute("role", "status");
+  let pendingSample: AbortController | undefined;
+  hexControls.append(hexLabel, eyedropper);
 
   const recentLabel = document.createElement("span");
   recentLabel.textContent = "Recent colors";
@@ -92,7 +110,7 @@ export function colorField(initial: ColorValue | undefined, label: string, commi
   clear.textContent = "Clear color";
   popover.append(surface);
   if (!rgbOnly) popover.append(alphaLabel);
-  popover.append(hexLabel, recentLabel, swatches);
+  popover.append(hexControls, pickStatus, recentLabel, swatches);
   if (optional) popover.append(clear);
   field.append(trigger, popover);
 
@@ -214,8 +232,43 @@ export function colorField(initial: ColorValue | undefined, label: string, commi
     popover.style.left = `${Math.max(gap, Math.min(bounds.right - width, maxLeft))}px`;
     popover.style.top = `${Math.max(gap, Math.min(above ? bounds.top - height - gap : bounds.bottom + gap, maxTop))}px`;
   };
+  const setPickStatus = (message: string) => {
+    pickStatus.textContent = message;
+    if (popover.matches(":popover-open")) position();
+  };
+  eyedropper.addEventListener("click", async () => {
+    if (pendingSample) return;
+    const sample = new AbortController();
+    pendingSample = sample;
+    eyedropper.setAttribute("aria-disabled", "true");
+    setPickStatus("Click a screen color. Esc cancels.");
+    let sampledHex: string | null = null;
+    let message = "";
+    try {
+      if (desktopCore) sampledHex = await desktopCore.invoke<string | null>("pick_screen_color");
+      else if (browserPicker) sampledHex = (await new browserPicker().open({ signal: sample.signal })).sRGBHex;
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        message = "Could not pick a screen color.";
+      }
+    } finally {
+      pendingSample = undefined;
+      eyedropper.removeAttribute("aria-disabled");
+      setPickStatus(sample.signal.aborted ? "" : message);
+    }
+    if (!sampledHex || sample.signal.aborted || !popover.matches(":popover-open")) return;
+    const value = parseHexColor(sampledHex, working.alpha);
+    if (!value) return;
+    working = value;
+    [hue, saturation, brightness] = rgbToHsv(rgbFromHex(value.hex));
+    apply();
+  });
   popover.addEventListener("beforetoggle", event => {
-    if (event.newState !== "open") return;
+    if (event.newState !== "open") {
+      pendingSample?.abort();
+      pickStatus.textContent = "";
+      return;
+    }
     refresh();
     refreshRecent();
     popover.style.left = "0px";

@@ -17,3 +17,10 @@ C:\fakepath(167,1): warning X4000: use of potentially uninitialized variable (f_
 C:\fakepath(147,3-70): warning X3557: loop only executes for 1 iteration(s), forcing loop to unroll
 
 [1127/084457.734:WARNING:net\dns\dns_config_service_win.cc:606] Failed to read DnsConfig.
+[1219/230009.212:WARNING:net\dns\dns_config_service_win.cc:606] Failed to read DnsConfig.
+[1219/230014.227:WARNING:net\dns\dns_config_service_win.cc:606] Failed to read DnsConfig.
+[1219/230024.234:WARNING:net\dns\dns_config_service_win.cc:606] Failed to read DnsConfig.
+[1219/230120.451:WARNING:net\dns\dns_config_service_win.cc:606] Failed to read DnsConfig.
+[1219/230125.469:WARNING:net\dns\dns_config_service_win.cc:606] Failed to read DnsConfig.
+[1219/230135.485:WARNING:net\dns\dns_config_service_win.cc:606] Failed to read DnsConfig.
+[1219/230155.488:WARNING:net\dns\dns_config_service_win.cc:606] Failed to read DnsConfig.

@@ -1,7 +1,7 @@
 import {
-  cableInput, cableType, definition, expressionInputType, fftBands, fontAxes, fontAxisFor, graphTempoRate, graphTimeUpdates, hasConnectedInput, inputType, inputsFor, insertNodeOnEdge, isCablePoint, isPixelOutput, isRenderable, isVariableSetter, isVariableValue, keepCompatibleEdges, listInputCount, listInputId, makeNode, MAX_LIST_INPUTS, migrateTempo, MIN_GRAPH_ZOOM, modeFor, nodeKinds, outputsFor, outputType,
+  addOperandTypes, cableInput, cableType, definition, expressionInputType, fftBands, fontAxes, fontAxisFor, graphTempoRate, graphTimeUpdates, hasConnectedInput, inputType, inputsFor, insertNodeOnEdge, isCablePoint, isPixelOutput, isRenderable, isVariableSetter, isVariableValue, keepCompatibleEdges, listInputCount, listInputId, makeNode, MAX_LIST_INPUTS, migrateTempo, MIN_GRAPH_ZOOM, modeFor, nodeKinds, outputsFor, outputType,
   outputNodesInLayerOrder, previewType, pruneRoutingNodes, rampInterpolation, rampStops, sequenceCyclesId, valueTypes, variableFor, variableValue, VIDEO_TEST_CARD, withConvertedEdge, withEdge, type Graph, type GraphEdge, type GraphNode,
-  type Literal, type NodeDrop, type NodeMode, type ValueType, type VariableValue,
+  type Literal, type NodeDrop, type NodeKind, type NodeMode, type ValueType, type VariableValue,
 } from "./node-graph";
 import { NodeInputError, type PreviewTarget, type TrimFramePreview } from "./node-runtime";
 import { setSidebarDropReceiver, type SidebarDropOptions } from "./node-sidebar-drag";
@@ -23,7 +23,7 @@ import { rgbInterpolations } from "./gradient";
 import { nodeChoiceField, type SelectChoice } from "./node-choice-field";
 import { phosphorIcon } from "./icons";
 import { layoutNodes, type LayoutCard } from "./node-layout";
-import type { NodeProject } from "./node-session";
+import type { NodeProject, OutputCycle } from "./node-session";
 
 export interface GraphView { x: number; y: number; zoom: number; previews: string[] }
 interface Options {
@@ -35,9 +35,12 @@ interface Options {
   confirmNumber?(node: string, input: string, value: number, variableId?: string): void;
   projects?: {
     select(project: NodeProject): void;
+    close(project: NodeProject): void;
     create(): void;
     save(): void;
     load(): void;
+    getCycle(): OutputCycle | undefined;
+    setCycle(cycle: OutputCycle): void;
   };
   openReference(entry: RefEntry): void;
   openOutput(): void;
@@ -59,6 +62,25 @@ const alignedNodeGap = 24;
 const pastedNodeOffset = 32;
 const typeLabels: Record<ValueType, string> = { visual: "Image", textLayer: "Text", number: "Float", text: "String", boolean: "Boolean", color: "Color" };
 const portColor = (type: ValueType) => `var(--nd-color-${type === "textLayer" ? "text" : type === "text" ? "string" : type})`;
+const floatExpressionHelp = "Accepts Float values and signals, including per-pixel Floats. Images and text layers require an Image to Float conversion.";
+
+function expressionPresentation(kind: NodeKind, mode?: NodeMode): { type?: ValueType; help: string } | undefined {
+  const def = definition(kind);
+  if (def.category !== "Expressions") return;
+  const operandTypes = addOperandTypes.map(type => typeLabels[type]).join(", ");
+  if (kind === "mixAB") return { help: `A and B accept ${operandTypes}. Use two Floats or two visual inputs. Mix accepts Float.` };
+  if (kind === "expression" && mode?.id === "add") {
+    return { help: `A and B accept ${operandTypes}. Use a uniform Float when adding to an Image, Text or Color.` };
+  }
+  if (kind === "convert") {
+    const input = mode?.inputs?.[0];
+    if (!input || !mode?.output) return { help: `Choose a conversion for ${valueTypes.map(type => typeLabels[type]).join(", ")}.` };
+    const accepts = input.acceptsTextLayer ? "Image, Text, Color" : typeLabels[input.type];
+    return { type: input.type, help: `Accepts ${accepts}. Produces ${typeLabels[mode.output]}.` };
+  }
+  return { type: "number", help: floatExpressionHelp };
+}
+
 const categoryIcons: Record<string, string> = {
   Sources: "film-strip", Signals: "waveform", Expressions: "function", Playback: "play",
   Layout: "grid-four", Image: "image", Text: "text-t", Variables: "brackets-curly",
@@ -204,6 +226,15 @@ function createNodeMenu(choices: MenuChoice[], choose: (drop: NodeDrop) => void)
       const row = button(item.name, () => choose(item.drop), "nd-menu-item");
       row.dataset.category = item.category;
       row.dataset.tooltip = item.name;
+      if (item.category === "Expressions") {
+        const { kind, data } = item.drop;
+        const def = definition(kind);
+        const genericConversion = kind === "convert" && item.name === def.label;
+        const mode = genericConversion ? undefined : def.modes?.find(mode => mode.id === data?.mode);
+        const expression = expressionPresentation(kind, mode);
+        if (expression?.type) row.dataset.type = expression.type;
+        if (expression) row.dataset.tooltip = [item.name, mode?.help, expression.help].filter(Boolean).join("\n");
+      }
       if (query.length) {
         const label = element("span", "nd-menu-result-category", item.category);
         label.setAttribute("aria-hidden", "true");
@@ -325,7 +356,7 @@ export class NodeEditor {
   private insertHint = button("", () => this.commitInsertion(), "nd-button nd-insert-hint");
   private status = element("span", "nd-status");
   private projectTabs = element("div", "nd-project-tabs");
-  private projectFileError = element("div", "nd-project-file-error");
+  private projectError = element("div", "nd-project-error");
   private inputError?: NodeInputError;
   private inputErrorOverlay?: HTMLElement;
   private undoButton: HTMLButtonElement;
@@ -367,12 +398,12 @@ export class NodeEditor {
     variablesControl.append(this.variablesButton, this.variables);
     this.status.id = "nd-run-status";
     this.status.setAttribute("role", "status");
-    this.projectFileError.hidden = true;
-    this.projectFileError.setAttribute("role", "alert");
+    this.projectError.hidden = true;
+    this.projectError.setAttribute("role", "alert");
     const top = element("div", "nd-toolbar");
     const projects = options.projects;
     const brand = projects
-      ? this.projectMenu("NodesDevil", "", [["Save Project", projects.save], ["Load Project", projects.load]])
+      ? this.projectMenu("NodesDevil", "", [["Save Tab", projects.save], ["Import Tab", projects.load]])
       : element("strong", "nd-brand", "NodesDevil");
     brand.classList.add("nd-brand");
     const add = iconButton("plus", "Add Node", () => this.openMenu({ x: 26, y: 22 }));
@@ -406,7 +437,8 @@ export class NodeEditor {
     if (projects) {
       this.viewport.id = "nd-project-panel";
       this.viewport.setAttribute("role", "tabpanel");
-      projectControls.append(this.projectMenu("Add Project", "plus", [["New Project", projects.create], ["Load Project", projects.load]]));
+      projectControls.append(this.projectMenu("Add Project", "plus", [["New Project", projects.create], ["Import Tab", projects.load]]));
+      projectControls.append(...this.outputCycleControl(projects));
       projectControls.addEventListener("keydown", event => {
         const tabs = Array.from(this.projectTabs.querySelectorAll<HTMLButtonElement>("[role=tab]"));
         const index = tabs.findIndex(tab => tab === event.target);
@@ -419,7 +451,7 @@ export class NodeEditor {
     }
     const playback = element("div", "nd-playback-controls");
     playback.append(this.status, this.makeRunButton(), projection, output);
-    top.append(editing, projectControls, playback, this.projectFileError);
+    top.append(editing, projectControls, playback, this.projectError);
     const navigation = element("div", "nd-navigation");
     navigation.append(iconButton("minus", "Zoom out", () => this.centerZoom(1 / 1.2)), this.zoomLabel,
       iconButton("plus", "Zoom in", () => this.centerZoom(1.2)), iconButton("frame-corners", "Frame All", () => this.fit()),
@@ -494,41 +526,147 @@ export class NodeEditor {
     return menu;
   }
 
-  showProjectFileError(message: string) {
-    this.projectFileError.hidden = false;
-    this.projectFileError.textContent = message;
+  showProjectError(message: string, source: "file" | "cycle" = "file") {
+    this.projectError.dataset.source = source;
+    this.projectError.hidden = false;
+    this.projectError.textContent = message;
   }
 
-  clearProjectFileError() {
-    this.projectFileError.hidden = true;
-    this.projectFileError.textContent = "";
+  clearProjectError(source?: "file" | "cycle") {
+    if (source && this.projectError.dataset.source !== source) return;
+    this.projectError.hidden = true;
+    this.projectError.textContent = "";
+  }
+
+  private outputCycleControl(actions: NonNullable<Options["projects"]>) {
+    const menu = element("form", "nd-project-cycle-menu");
+    menu.popover = "auto";
+    menu.setAttribute("aria-label", "Output Cycle");
+    const trigger = element("button", "nd-button nd-project-cycle-toggle");
+    trigger.type = "button";
+    trigger.classList.toggle("is-enabled", actions.getCycle()?.enabled === true);
+    trigger.append(phosphorIcon("arrows-clockwise"), " Cycle");
+    trigger.popoverTargetElement = menu;
+
+    const enabled = element("input", "");
+    enabled.type = "checkbox";
+    const enableLabel = element("label", "");
+    enableLabel.append(enabled, "Enable Cycle");
+    const duration = element("input", "nd-field nd-project-cycle-duration");
+    duration.required = true;
+    duration.maxLength = 8;
+    duration.placeholder = "HH:MM:SS";
+    duration.pattern = "[0-9]{2}:[0-5][0-9]:[0-5][0-9]";
+    const durationLabel = element("label", "", "Duration");
+    durationLabel.append(duration);
+    const apply = element("button", "nd-button", "Apply");
+    apply.type = "submit";
+    menu.append(enableLabel, durationLabel, apply);
+    duration.addEventListener("input", () => duration.setCustomValidity(""));
+    enabled.addEventListener("change", () => duration.setCustomValidity(""));
+    menu.addEventListener("submit", event => {
+      event.preventDefault();
+      const [hours, minutes, seconds] = duration.value.split(":").map(Number);
+      const total = hours * 3600 + minutes * 60 + seconds;
+      if (enabled.checked && total === 0) {
+        duration.setCustomValidity("Set a duration greater than 00:00:00.");
+        duration.reportValidity();
+        return;
+      }
+      menu.hidePopover();
+      trigger.focus({ preventScroll: true });
+      actions.setCycle({ enabled: enabled.checked, seconds: total });
+      trigger.classList.toggle("is-enabled", enabled.checked);
+    });
+
+    menu.addEventListener("beforetoggle", event => {
+      if (event.newState !== "open") return;
+      const cycle = actions.getCycle();
+      const total = cycle?.seconds ?? 0;
+      enabled.checked = cycle?.enabled ?? false;
+      duration.value = [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60]
+        .map(part => String(part).padStart(2, "0")).join(":");
+      duration.setCustomValidity("");
+      const bounds = trigger.getBoundingClientRect();
+      const width = Math.min(210, innerWidth - 16);
+      menu.style.width = `${width}px`;
+      menu.style.left = `${Math.max(8, Math.min(bounds.right - width, innerWidth - width - 8))}px`;
+      menu.style.top = `${bounds.bottom + 5}px`;
+    });
+    return [trigger, menu];
+  }
+
+  updateProjectOutput(output?: NodeProject) {
+    for (const tab of this.projectTabs.querySelectorAll<HTMLButtonElement>(".nd-project-tab")) {
+      const running = tab.dataset.projectId === output?.id;
+      const name = tab.textContent ?? "";
+      tab.classList.toggle("in-output", running);
+      tab.title = running ? `${name} (in output)` : name;
+      tab.setAttribute("aria-label", tab.title);
+    }
   }
 
   showProjectTabs(projects: NodeProject[], active: NodeProject, output?: NodeProject, focus = false) {
-    const select = this.options.projects?.select;
-    if (!select) return;
+    const actions = this.options.projects;
+    if (!actions) return;
     focus ||= this.projectTabs.contains(document.activeElement);
-    const tabs = projects.map((project, index) => {
-      const tab = button(project.name, () => select(project), "nd-button nd-project-tab");
+    const items = projects.map((project, index) => {
+      const tab = button(project.name, () => actions.select(project), "nd-button nd-project-tab");
       tab.id = `nd-project-tab-${index}`;
-      tab.title = project.name;
+      tab.dataset.projectId = project.id;
+      tab.prepend(phosphorIcon("monitor-play", "nd-project-tab-monitor"));
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-controls", this.viewport.id);
       tab.setAttribute("aria-selected", String(project === active));
       tab.tabIndex = project === active ? 0 : -1;
-      if (project === output) {
-        tab.prepend(phosphorIcon("monitor-play"), " ");
-        tab.setAttribute("aria-label", `${project.name} (in output)`);
-        tab.title = `${project.name} (in output)`;
-        tab.classList.add("in-output");
-      }
-      return tab;
+      const item = element("div", "nd-project-tab-item");
+      item.setAttribute("role", "presentation");
+      const label = `Close ${project.name}`;
+      const close = iconButton("x", label, () => actions.close(project), "nd-button nd-project-tab-close");
+      close.title = label;
+      item.append(tab, close);
+      return item;
     });
-    this.projectTabs.replaceChildren(...tabs);
-    const selected = tabs[projects.indexOf(active)];
+    this.projectTabs.replaceChildren(...items);
+    this.updateProjectOutput(output);
+    const selected = items[projects.indexOf(active)].querySelector<HTMLButtonElement>(".nd-project-tab")!;
     this.viewport.setAttribute("aria-labelledby", selected.id);
     if (focus) selected.focus({ preventScroll: true });
     selected.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  confirmProjectClose(name: string): Promise<"save" | "discard" | "cancel"> {
+    return new Promise(resolve => {
+      const dialog = element("dialog", "nd-project-close-dialog");
+      const title = element("h2", "", `Save changes to “${name}”?`);
+      title.id = "nd-close-project-title";
+      dialog.setAttribute("aria-labelledby", title.id);
+      const finish = (choice: "save" | "discard" | "cancel") => {
+        dialog.close();
+        dialog.remove();
+        resolve(choice);
+      };
+      const controls = element("div", "nd-project-close-actions");
+      const cancel = button("Cancel", () => finish("cancel"));
+      controls.append(cancel, button("Discard Changes", () => finish("discard")), button("Save Tab", () => finish("save")));
+      dialog.append(title, controls);
+      dialog.addEventListener("cancel", event => {
+        event.preventDefault();
+        finish("cancel");
+      });
+      this.host.append(dialog);
+      dialog.showModal();
+      cancel.focus();
+    });
+  }
+
+  clearOutput() {
+    this.applied = undefined;
+    this.appliedView = undefined;
+    this.status.textContent = "Changes ready to run";
+    this.status.classList.remove("error");
+    this.clearInputError();
+    this.refreshHistory();
   }
 
   showProject({ draft, view }: NodeProject) {
@@ -646,14 +784,17 @@ export class NodeEditor {
       this.applied = graph;
       this.appliedView = view;
     }
-    this.status.textContent = error?.message ?? (view === this.view ? "Running" : "Changes ready to run");
-    this.status.classList.toggle("error", Boolean(error));
-    this.clearInputError();
-    if (error instanceof NodeInputError) {
-      this.inputError = error;
-      this.highlightInputError(true);
+    if (view === this.view || (!error && !this.status.classList.contains("error"))) {
+      this.status.textContent = error?.message ?? (view === this.view ? "Running" : "Changes ready to run");
+      this.status.classList.toggle("error", Boolean(error));
+      this.clearInputError();
+      if (error instanceof NodeInputError) {
+        this.inputError = error;
+        this.highlightInputError(true);
+      }
     }
     this.refreshHistory();
+    return error;
   }
 
   private clearInputError() {
@@ -874,7 +1015,8 @@ export class NodeEditor {
     const variableSetter = node.kind === "variable" && (node.data.mode === "set" || isVariableSetter(this.graph, node));
     const variable = node.kind === "variable" ? variableFor(this.graph, node) : undefined;
     const variableName = variable?.name;
-    const label = node.kind === "variable" ? `${variableSetter ? "Set" : "Get"} ${variableName ?? "Variable"}` : def.label;
+    const name = variableName ?? def.label;
+    const label = node.kind === "variable" && node.data.mode !== "get" ? `Set ${name}` : name;
     const card = element("article", "nd-node");
     card.dataset.nodeId = node.id;
     card.dataset.kind = node.kind;
@@ -904,7 +1046,8 @@ export class NodeEditor {
       const name = conversion?.label ?? (loose ? `Loose ${node.data.side === "source" ? "output" : "input"} end`
         : converter && wiredInput ? `${input.label} Conversion` : converter && output ? `Conversion to ${typeLabels[output]}` : def.label);
       handle.setAttribute("aria-label", name);
-      handle.dataset.tooltip = [name, conversion?.help, loose ? "Drag to move or reconnect" : "Drag to move"].filter(Boolean).join("\n");
+      handle.dataset.tooltip = [name, conversion?.help, converter && expressionPresentation(node.kind, conversion)?.help,
+        loose ? "Drag to move or reconnect" : "Drag to move"].filter(Boolean).join("\n");
       handle.addEventListener("focus", () => this.selectNode(node.id));
       handle.addEventListener("pointerdown", event => this.startNodeMove(event, node.id));
       card.append(handle);
@@ -922,6 +1065,9 @@ export class NodeEditor {
     const hasSourcePicker = node.kind === "media" || node.kind === "texture";
     const entries = hasSourcePicker ? getAllEntries() : [];
     const activeMode = modeFor(node);
+    const expression = expressionPresentation(node.kind, activeMode);
+    const openCrossfade = node.kind === "mixAB" && !this.graph.edges.some(edge => edge.from === node.id ||
+      (edge.to === node.id && (edge.input === "a" || edge.input === "b")));
     const { entry, summary } = referenceForNode(node.kind, activeMode);
     const title = entry
       ? button(label, event => {
@@ -933,7 +1079,8 @@ export class NodeEditor {
       title.replaceChildren(element("span", "nd-variable-title-start", label.slice(0, -3)), element("span", "nd-variable-title-end", label.slice(-3)));
     }
     if (entry) title.setAttribute("aria-label", `${label} reference`);
-    title.dataset.tooltip = [activeMode ? `${label} · ${activeMode.label}` : label, summary, entry && "Open Reference"].filter(Boolean).join("\n");
+    title.dataset.tooltip = [activeMode ? `${label} · ${activeMode.label}` : label, summary, expression?.help,
+      entry && "Open Reference"].filter(Boolean).join("\n");
     header.append(title);
     header.addEventListener("pointerdown", event => this.startNodeMove(event, node.id));
     const type = previewType(this.graph, node);
@@ -953,10 +1100,12 @@ export class NodeEditor {
     const video = node.kind === "video";
     let playbackPicker: HTMLElement | undefined;
     if (def.modes && (!video || listInputCount(node) > 1)) {
-      const choices: SelectChoice[] = def.modes.map(item => [
-        item.id, item.label, referenceForNode(node.kind, item).summary, undefined,
-        node.kind === "constant" ? item.inputs?.[0]?.type : item.output,
-      ]);
+      const choices: SelectChoice[] = def.modes.map(item => {
+        const expression = expressionPresentation(node.kind, item);
+        const description = [referenceForNode(node.kind, item).summary, expression?.help].filter(Boolean).join("\n");
+        return [item.id, item.label, description, undefined,
+          node.kind === "constant" ? item.inputs?.[0]?.type : expression?.type ?? item.output];
+      });
       const mode = this.choiceField(node, "mode", choices, activeMode?.id ?? "", video ? "Video playback" : "Mode", value => {
         this.setData(node, "mode", value);
         const setting = video ? ".nd-video-controls" : ".nd-node-mode";
@@ -994,7 +1143,9 @@ export class NodeEditor {
     if (node.kind === "createVariable") body.append(this.makeVariableForm(node));
     const outputRows = document.createDocumentFragment();
     const outputs = node.kind === "createVariable" ? [] : outputsFor(this.graph, node);
-    for (const output of outputs.length || node.kind !== "expression" ? outputs : [{ id: undefined, label: "Value", type: undefined }]) {
+    const shownOutputs = openCrossfade || (!outputs.length && node.kind === "expression")
+      ? [{ id: undefined, type: expression?.type, label: "Value" }] : outputs;
+    for (const output of shownOutputs) {
       const row = element("div", "nd-port-row nd-port-out");
       if (output.type) row.dataset.type = output.type;
       const label = output.label ?? (output.type && (isRenderable(output.type) || output.type === "color") ? typeLabels[output.type] : "Value");
@@ -1064,8 +1215,9 @@ export class NodeEditor {
       const fontAxis = node.kind === "fontAxis" && socket.id === "tag";
       const fontFamily = node.kind === "textStyle" && socket.id === "family";
       const row = element(fontAxis || fontFamily || socket.type === "color" ? "div" : "label", "nd-port-row");
-      const shownType = node.kind === "expression" ? expressionInputType(this.graph, node, socket.id) ??
-        (outputType(this.graph, node) && socket.type) : socket.type;
+      const shownType = node.kind === "expression" || node.kind === "mixAB"
+        ? expressionInputType(this.graph, node, socket.id) ?? (socket.acceptedTypes ? undefined : socket.type)
+        : socket.type;
       if (shownType) row.dataset.type = shownType;
       const connected = hasConnectedInput(this.graph, node.id, socket.id);
       const trimInput = timeline && (socket.id === "begin" || socket.id === trimLimit) ? socket.id : undefined;
@@ -1160,7 +1312,10 @@ export class NodeEditor {
           : socket.unitInterval && typeof literal === "number" ? clampUnit(literal) : literal;
         input.value = trimInput && typeof position === "number" ? trimText(position) : String(position ?? "");
         if (trimInput) trimFields[trimInput] = input;
-        if (socket.optional) input.placeholder = node.kind === "scale" ? "Uniform" : node.kind === "grid" ? "Auto" : "—";
+        if (socket.optional) {
+          const usesUniformScale = node.kind === "scale" || (node.kind === "transform" && socket.id.startsWith("scale"));
+          input.placeholder = usesUniformScale ? "Uniform" : node.kind === "grid" ? "Auto" : "—";
+        }
         input.checked = literal === true;
         if (variable) this.variableFields.set(node.id, value => {
           if (input.type === "checkbox") input.checked = value === true;
@@ -1447,13 +1602,15 @@ export class NodeEditor {
   private port(node: GraphNode, type: ValueType | undefined, connection: Omit<Port, "node">, outputLabel?: string) {
     const { input, output } = connection;
     const port = { node: node.id, ...connection };
+    const def = definition(node.kind);
     const socket = button("", () => {}, "nd-port");
     socket.dataset.port = node.id;
     if (type) socket.dataset.type = type;
     socket.dataset.input = input ?? "";
     if (output !== undefined) socket.dataset.output = output;
     const inputSocket = input ? inputsFor(this.graph, node).find(item => item.id === input) : undefined;
-    const label = input ? (type && inputSocket?.label) || "Input" : outputLabel ?? "Output";
+    const inputLabel = !type && node.kind === "convert" ? "Input" : inputSocket?.label;
+    const label = input ? inputLabel ?? "Input" : outputLabel ?? "Output";
     const types = !type ? "Connect to choose a type" : inputSocket?.acceptsTextLayer ? "Image, Text or Color"
       : !input && isPixelOutput(this.graph, node, output) ? `${typeLabels[type]} per pixel` : typeLabels[type];
     const edges = this.edgesAt(port);
@@ -1464,11 +1621,13 @@ export class NodeEditor {
       if (sourceType && sourceType !== type) socket.style.setProperty("--nd-port-color", portColor(sourceType));
     }
     const connected = edges.length > 0;
-    socket.dataset.tooltip = `${label} · ${types}${connected ? "\nAlt-click to disconnect" : ""}`;
+    const expressionHelp = input && def.category === "Expressions" && node.kind !== "convert" && (node.kind !== "mixAB" || input !== "mix")
+      ? expressionPresentation(node.kind, modeFor(node))?.help : undefined;
+    socket.dataset.tooltip = [`${label} · ${types}`, expressionHelp, connected && "Alt-click to disconnect"].filter(Boolean).join("\n");
     const useInputLabel = node.kind === "variable" || node.kind === "createVariable" || node.kind === "junction" ||
       (node.kind === "colorRamp" && inputSocket?.type === "color");
     const inputName = input && !type ? "input" : useInputLabel ? inputSocket?.label : input;
-    socket.setAttribute("aria-label", `${definition(node.kind).label} ${inputName ?? (outputLabel ? outputLabel + " output" : "output")} (${type ?? "unassigned"})`);
+    socket.setAttribute("aria-label", `${def.label} ${inputName ?? (outputLabel ? outputLabel + " output" : "output")} (${type ?? "unassigned"})`);
     socket.addEventListener("pointerdown", event => this.startWire(event, port));
     socket.addEventListener("keydown", event => {
       if (event.key !== "Enter" && event.key !== " ") return;
@@ -2861,6 +3020,7 @@ export class NodeEditor {
   private keydown(event: KeyboardEvent) {
     if (!this.visible || !(event.target instanceof Element)) return;
     const target = event.target;
+    if (target.closest(".nd-project-close-dialog, .nd-project-cycle-menu")) return;
     if (event.key === "Escape") {
       this.cancelDrag?.();
       if (document.activeElement === this.insertHint) this.viewport.focus();

@@ -1,8 +1,12 @@
 import { defineConfig } from "vite";
 import referencePlugin from "./vite-plugin-reference";
+import youtubePlugin from "./vite-plugin-youtube";
 
-export default defineConfig(({ mode }) => ({
-  plugins: [referencePlugin()],
+export default defineConfig(({ command, mode, isPreview }) => ({
+  plugins: [referencePlugin(), youtubePlugin()],
+  define: {
+    __NODESDEVIL_LOCAL_YOUTUBE__: JSON.stringify(command === "serve" && !isPreview),
+  },
   build: {
     copyPublicDir: mode !== "desktop",
     // harfbuzzjs uses top-level await, which the default browser target

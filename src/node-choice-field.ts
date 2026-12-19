@@ -17,7 +17,8 @@ export function nodeChoiceField<T extends string>(
   trigger.setAttribute("role", "combobox");
   trigger.setAttribute("aria-label", label);
   trigger.setAttribute("aria-expanded", "false");
-  const selection = document.createTextNode("");
+  const selection = document.createElement("span");
+  selection.className = "nd-choice-selection";
   trigger.append(selection, phosphorIcon("caret-down"));
 
   const list = document.createElement("div");
@@ -58,7 +59,7 @@ export function nodeChoiceField<T extends string>(
     selected = choices.findIndex(([id]) => id === value);
     options[selected]?.setAttribute("aria-selected", "true");
     const choice = choices[selected];
-    selection.data = choice?.[1] ?? "";
+    selection.textContent = choice?.[1] ?? "";
     trigger.dataset.value = value;
     trigger.dataset.tooltip = choice && (value || choice[2]) ? [choice[1], choice[2]].filter(Boolean).join("\n") : "";
   }

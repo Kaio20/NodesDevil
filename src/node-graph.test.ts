@@ -1442,7 +1442,9 @@ describe("NodesDevil graph", () => {
     const graph: Graph = { nodes: [source, stack], edges: [{ from: source.id, to: stack.id, input: "second" }], variables: [] };
     expect(inputsFor(graph, stack).map(input => input.id)).toEqual(["image", "value"]);
     expect(keepCompatibleEdges(graph).edges).toEqual(graph.edges);
-    expect(inputsFor(graph, { ...stack, data: { mode: "overlay" } }).map(input => input.id)).toEqual(["image", "second"]);
+    expect(inputsFor(graph, { ...stack, data: { mode: "overlay" } }).map(({ id, label }) => [id, label])).toEqual([
+      ["second", "Overlay"], ["image", "Background"],
+    ]);
   });
 
   it("uses a Boolean for Italic On/Off and keeps the continuous Italic axis available", () => {

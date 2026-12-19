@@ -1,3 +1,5 @@
+import type { VideoTrim } from "./video-trim";
+
 /** Playback tracking state for a video element. Stored as `el._state`. */
 export interface VideoElementState {
   /** Stable debug id, assigned at creation. For instrumentation only. */
@@ -7,6 +9,7 @@ export interface VideoElementState {
   /** Debug: reason for the most recent seek (instrumentation only). */
   lastSeekReason?: string;
   lastEventBegin: number | undefined;
+  lastTrim?: VideoTrim;
   lastExpected: number | undefined;
   lastExpectedWall: number | undefined;
   seekStartTime: number | undefined;
@@ -52,6 +55,7 @@ function defaultTrackingFields() {
   return {
     seeking: false,
     lastEventBegin: undefined as number | undefined,
+    lastTrim: undefined as VideoTrim | undefined,
     lastExpected: undefined as number | undefined,
     lastExpectedWall: undefined as number | undefined,
     seekStartTime: undefined as number | undefined,

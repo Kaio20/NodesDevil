@@ -58,7 +58,10 @@ export function makeTextureCatalog(onChange: () => void, showToast: (message: st
   source.addEventListener("change", onChange);
   return {
     controls,
-    selectedPack: () => getTexturePacks().find(item => item.id === source.value),
+    selectedPack() {
+      if (source.options.length !== getTexturePacks().length + 1) showOptions(source.value);
+      return getTexturePacks().find(item => item.id === source.value);
+    },
     activate() {
       if (activated) return;
       activated = true;

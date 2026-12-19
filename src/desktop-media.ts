@@ -42,23 +42,45 @@ export function canPrepareMedia(url: string) {
   return !!(core && media && (!media.prefersPrepared || !prepared.has(media.key)));
 }
 
-export async function copyMediaToLibrary(file: File, signal: AbortSignal) {
+async function stageMedia(file: File, signal?: AbortSignal) {
   if (!core) throw new Error("Media library is only available in the desktop app");
   const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
   const key = await core.invoke<string>("begin_media_import", { extension });
   try {
     for (let offset = 0; offset < file.size; offset += chunkSize) {
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       const chunk = await file.slice(offset, offset + chunkSize).arrayBuffer();
       await core.invoke("write_media_chunk", chunk, {
         headers: { "x-media-key": key, "x-media-offset": String(offset) },
       });
     }
-    signal.throwIfAborted();
-    await core.invoke("finish_media_import", { key, size: file.size });
-    return prefix + key;
+    signal?.throwIfAborted();
+    return { key, size: file.size };
   } catch (error) {
     await core.invoke("cancel_media_import", { key }).catch(() => undefined);
+    throw error;
+  }
+}
+
+export async function copyMediaToLibrary(file: File, signal: AbortSignal) {
+  const { key, size } = await stageMedia(file, signal);
+  try {
+    await core!.invoke("finish_media_import", { key, size });
+    return prefix + key;
+  } catch (error) {
+    await core!.invoke("cancel_media_import", { key }).catch(() => undefined);
+    throw error;
+  }
+}
+
+export async function importDesktopTabMedia(files: AsyncIterable<File>) {
+  const staged: { key: string; size: number }[] = [];
+  try {
+    for await (const file of files) staged.push(await stageMedia(file));
+    if (staged.length) await core!.invoke("finish_tab_media_import", { files: staged });
+    return staged.map(({ key }) => prefix + key);
+  } catch (error) {
+    await Promise.all(staged.map(({ key }) => core!.invoke("cancel_media_import", { key }).catch(() => undefined)));
     throw error;
   }
 }
@@ -69,6 +91,12 @@ export async function prepareDesktopMedia(url: string) {
   const encoder = await core.invoke<"nvenc" | "cpu" | null>("prepare_media", { key: media.key });
   prepared.add(media.key);
   return { url: `${prefix}prepared/${media.key}`, encoder };
+}
+
+export async function downloadDesktopYouTube(videoId: string): Promise<string> {
+  if (!core) throw new Error("YouTube import is only available in the desktop app");
+  const key = await core.invoke<string>("download_youtube", { videoId });
+  return prefix + key;
 }
 
 export async function cancelDesktopPreparation(url: string) {

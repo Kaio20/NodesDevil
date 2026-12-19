@@ -10,6 +10,7 @@ export function videoTrimTimeline(
   wired: { begin: boolean; limit: boolean },
   edit: (input: VideoTrimInput, value: number, commit: boolean, previewPosition?: number) => void,
   trackDrag: (...args: Parameters<typeof trackPointerDrag>) => void,
+  options?: { minimumSpan: number; preview: (position: number) => void },
 ) {
   const duration = mode === "duration";
   const field = document.createElement("div");
@@ -46,10 +47,15 @@ export function videoTrimTimeline(
 
     const position = () => isStart ? begin : endPosition();
     const valueAt = (point: number) => {
+      if (options) {
+        const { minimumSpan } = options;
+        point = clampUnit(isStart ? Math.min(point, limit - minimumSpan) : Math.max(point, begin + minimumSpan));
+      }
       const offset = input === "duration" ? point - begin : point;
       return Number((offset < 0 ? 1 + offset : offset).toFixed(6));
     };
     if (!disabled) {
+      handle.addEventListener("focus", () => options?.preview(position()));
       handle.addEventListener("keydown", event => {
         const direction = Number(["ArrowRight", "ArrowUp"].includes(event.key)) - Number(["ArrowLeft", "ArrowDown"].includes(event.key));
         if (!direction && event.key !== "Home" && event.key !== "End") return;
@@ -60,12 +66,14 @@ export function videoTrimTimeline(
         const value = valueAt(next);
         update(input, value);
         edit(input, value, true);
+        options?.preview(position());
       });
       handle.addEventListener("pointerdown", start => {
         if (start.button !== 0 || !start.isPrimary) return;
         start.preventDefault();
         handle.focus({ preventScroll: true });
         const initialPosition = position();
+        options?.preview(initialPosition);
         const initialValue = isStart ? begin : limit;
         const width = track.getBoundingClientRect().width;
         let lastValue = initialValue;
@@ -79,6 +87,7 @@ export function videoTrimTimeline(
           lastValue = value;
           update(input, value);
           edit(input, value, false, position());
+          options?.preview(position());
         };
         trackDrag(start, move, end => {
           if (!handle.isConnected) return;
@@ -87,6 +96,7 @@ export function videoTrimTimeline(
           const value = end ? lastValue : initialValue;
           update(input, value);
           edit(input, value, value !== initialValue);
+          options?.preview(position());
         });
       });
     }
@@ -107,11 +117,15 @@ export function videoTrimTimeline(
     track.classList.toggle("nd-trim-wraps", wraps);
     for (const { handle, position } of handles) {
       const percent = Number((position() * 100).toFixed(2));
+      if (options) {
+        if (handle.dataset.boundary === "begin") handle.setAttribute("aria-valuemax", String(limit * 100));
+        else handle.setAttribute("aria-valuemin", String(begin * 100));
+      }
       handle.setAttribute("aria-valuenow", String(percent));
       handle.setAttribute("aria-valuetext", handle.getAttribute("aria-disabled") ? "Controlled by a connection" : `${percent}%`);
     }
   }
 
   draw();
-  return { field, update };
+  return { field, track, update };
 }

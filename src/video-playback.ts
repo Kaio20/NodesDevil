@@ -2,6 +2,7 @@ import { setPlaybackRate, isNativeRate } from "./playback-rate";
 import { CYCLES_PER_SECOND } from "./config";
 import { computeSyncDistOffset } from "./sync-continuity";
 import type { VideoEl } from "./video-element-state";
+import { trimmedDuration, type VideoTrim } from "./video-trim";
 export type { VideoEl } from "./video-element-state";
 
 export interface VideoFrameContext {
@@ -184,9 +185,10 @@ export function renderVideoFrame(c: VideoFrameContext): void {
 
   const synced = c.ev.sync != null;
   const rolling = c.ev.rolling != null;
-  const syncOffset = synced && c.ev.sync !== true ? Number(c.ev.sync) * c.el.duration : 0;
+  const trim: VideoTrim | undefined = c.ev._mediaTrim;
+  const syncOffset = synced && c.ev.sync !== true ? Number(c.ev.sync) * trimmedDuration(c.el.duration, trim) : 0;
   updateVideoPlayback(c.el, speed, beginVal, endVal, c.currentCycle, c.eventBegin, c.cps, syncOffset, synced, rolling, c.onSeek, c.onDriftSeek, c.frameWallTime,
-    synced || rolling ? undefined : c.ev._playlistElapsed);
+    synced || rolling ? undefined : c.ev._playlistElapsed, trim);
 }
 
 function updateVideoPlayback(
@@ -204,13 +206,19 @@ function updateVideoPlayback(
   onDriftSeek?: () => void,
   frameWallTime?: number,
   playlistElapsed?: number,
+  trim?: VideoTrim,
 ): void {
-  const dur = el.duration;
+  const dur = trimmedDuration(el.duration, trim);
   // Skip until the video has loaded enough to report a usable duration.
   // Proceeding with NaN/0 duration would produce NaN seeks (corrupting el.currentTime)
   // and consume the isNewEvent signal prematurely — so lastEventBegin stays undefined
   // until the first frame with a real duration, letting isNewEvent fire correctly then.
   if (!isFinite(dur) || dur <= 0) return;
+
+  // Loop and sync calculations use clip-relative time. Seeks use source time.
+  const origin = trim ? trim.begin * el.duration : 0;
+  const currentTime = el.currentTime - origin;
+  const outsideTrim = trim !== undefined && (currentTime < -0.00001 || el.currentTime >= trim.end * el.duration);
 
   const loopStart = beginVal * dur;
   const loopEnd = endVal * dur;
@@ -222,9 +230,11 @@ function updateVideoPlayback(
   // frame after a fresh video element is assigned from the pool (when lastEventBegin=undefined).
   // It is NOT "new cycle" — re-eval with the same element has lastEventBegin=0 already.
   const st = el._state;
-  const isNewEvent = st.lastEventBegin !== eventBegin;
+  const trimChanged = st.lastTrim !== trim;
+  const isNewEvent = st.lastEventBegin !== eventBegin || trimChanged;
   if (isNewEvent) {
     st.lastEventBegin = eventBegin;
+    st.lastTrim = trim;
     // Reset rate tracking so a position jump from a new event doesn't look like a moving window
     st.lastExpected = undefined;
     st.lastExpectedWall = undefined;
@@ -235,14 +245,14 @@ function updateVideoPlayback(
       st.lastSyncBegin = undefined;
       st.lastSyncEnd = undefined;
       st.syncDistOffset = 0;
-    } else if (loopLen > 0 && isFinite(el.currentTime) && st.lastSyncOffset === syncOffset) {
+    } else if (!trimChanged && loopLen > 0 && isFinite(currentTime) && st.lastSyncOffset === syncOffset) {
       // Rolling: seed syncDistOffset from el.currentTime so computeExpectedTime
       // returns the actual current position on this first frame.
       // Only applies when syncOffset matches what this element was last playing at —
       // if syncOffset differs (e.g. syncStack reassigned to a different phase slot),
       // fall through to reset so the desired phase takes effect instead.
       // (speed-change detection won't run since lastSyncSpeed=undefined on a fresh element)
-      const clampedTime = Math.max(loopStart, Math.min(loopEnd - 1e-9, el.currentTime));
+      const clampedTime = Math.max(loopStart, Math.min(loopEnd - 1e-9, currentTime));
       const targetDistInLoop = speed >= 0 ? clampedTime - loopStart : loopEnd - clampedTime;
       const elapsedSec = (currentCycle - eventBegin) / (cps || CYCLES_PER_SECOND);
       const baseDist = speed !== 0 ? elapsedSec * Math.abs(speed) + syncOffset : syncOffset;
@@ -314,10 +324,12 @@ function updateVideoPlayback(
 
   const distOffset = (synced || rolling) ? st.syncDistOffset : 0;
   // The exact duration can fall just past the final decodable frame.
-  const expected = fixedFrame && loopStart === dur ? Math.max(0, dur - 0.001) : computeExpectedTime({
+  const loopPosition = computeExpectedTime({
     currentCycle, eventBegin, cps: cps || CYCLES_PER_SECOND,
     speed, loopStart, loopEnd, duration: dur, syncOffset, distOffset, elapsedSec: playlistElapsed,
   });
+  const expected = (fixedFrame || trim) && loopPosition === dur ? Math.max(0, dur - 0.001) : loopPosition;
+  const seekTime = origin + expected;
 
   const now = frameWallTime ?? performance.now();
   const prevExpected = st.lastExpected;
@@ -353,28 +365,28 @@ function updateVideoPlayback(
       // visible judder. The video's native playback handles timing; we only intervene
       // at boundaries.
       const rollingDrift = computeDrift({
-        currentTime: el.currentTime, expected, loopStart, loopEnd, loopLen, duration: dur,
+        currentTime, expected, loopStart, loopEnd, loopLen, duration: dur,
       });
       const rollingDriftSeek = !isNewEvent && !loopWrapped && !needsReseek && rollingDrift > ROLLING_DRIFT_THRESHOLD;
-      if (isNewEvent || loopWrapped || needsReseek || rollingDriftSeek) {
-        const reason = isNewEvent ? "new" : loopWrapped ? "wrap" : needsReseek ? "reseek" : "rolldrift";
+      if (isNewEvent || loopWrapped || outsideTrim || needsReseek || rollingDriftSeek) {
+        const reason = isNewEvent ? "new" : loopWrapped || outsideTrim ? "wrap" : needsReseek ? "reseek" : "rolldrift";
         st.lastSeekReason = reason;
-        el.currentTime = expected;
+        el.currentTime = seekTime;
         if (onSeek) onSeek(reason);
       }
     } else {
       const drift = computeDrift({
-        currentTime: el.currentTime, expected, loopStart, loopEnd, loopLen, duration: dur,
+        currentTime, expected, loopStart, loopEnd, loopLen, duration: dur,
       });
       // A new event (retrigger or fresh assignment) must start on its frame — but if the element is
       // already there (prewarm parked it at the activation position, or the previous event carried
       // it there) the seek moves nothing and still flushes the decoder, freezing the tile for about
       // a frame. Raw distance, not loop-adjusted drift: a playhead at loopEnd is not at loopStart.
-      const newEventSeek = isNewEvent && Math.abs(el.currentTime - expected) > NEW_EVENT_SEEK_TOLERANCE;
-      if (newEventSeek || loopWrapped || drift > DRIFT_THRESHOLD) {
-        const reason = newEventSeek ? "new" : loopWrapped ? "wrap" : "drift";
+      const newEventSeek = isNewEvent && Math.abs(currentTime - expected) > NEW_EVENT_SEEK_TOLERANCE;
+      if (newEventSeek || loopWrapped || outsideTrim || drift > DRIFT_THRESHOLD) {
+        const reason = newEventSeek ? "new" : loopWrapped || outsideTrim ? "wrap" : "drift";
         st.lastSeekReason = reason;
-        el.currentTime = expected;
+        el.currentTime = seekTime;
         if (onSeek) onSeek(reason);
         if (drift > DRIFT_THRESHOLD && !isNewEvent && !loopWrapped && onDriftSeek) onDriftSeek();
       }
@@ -388,9 +400,9 @@ function updateVideoPlayback(
     // decode and render black. Gating on `!el.seeking` lets each seek finish (the tile
     // renders) and the buffer fill, after which seeks become instant buffer reads.
     if (!el.paused) el.pause();
-    if (!el.seeking && Math.abs(el.currentTime - expected) > (fixedFrame ? 0.0001 : 0.01)) {
+    if (!el.seeking && (outsideTrim || Math.abs(currentTime - expected) > (fixedFrame ? 0.0001 : 0.01))) {
       st.lastSeekReason = "nonnative";
-      el.currentTime = expected;
+      el.currentTime = seekTime;
       if (onSeek) onSeek("nonnative");
     }
   }

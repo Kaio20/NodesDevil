@@ -4,6 +4,7 @@ import {
   exportAll, importAll, clearAll, isYouTubeUrl, updateUrl, downloadYouTube,
   loadVideo, loadImage, uploadToServer, setOnChange, addFromServer, missingFromServer,
   guessTypeFromFile, initRegistry, pruneOrphanThumbs, thumbSize, moveMediaBefore,
+  duplicateVideo, setDurationByUrl,
 } from "./media-registry";
 
 const THUMB_PREFIX = "picodevil:thumb:";
@@ -154,7 +155,12 @@ describe("media registry", () => {
   it("detects YouTube URLs", () => {
     expect(isYouTubeUrl("https://youtube.com/watch?v=dQw4w9WgXcQ")).toBe(true);
     expect(isYouTubeUrl("https://youtu.be/dQw4w9WgXcQ")).toBe(true);
-    expect(isYouTubeUrl("https://youtube.com/shorts/abc123")).toBe(true);
+    expect(isYouTubeUrl("https://youtube.com/shorts/dQw4w9WgXcQ?si=abc")).toBe(true);
+    expect(isYouTubeUrl("m.youtube.com/watch?list=foo&v=dQw4w9WgXcQ")).toBe(true);
+    expect(isYouTubeUrl("https://youtube.com/live/dQw4w9WgXcQ")).toBe(true);
+    expect(isYouTubeUrl("https://example.com/youtube.com/watch?v=dQw4w9WgXcQ")).toBe(false);
+    expect(isYouTubeUrl("https://youtube.com.example.com/watch?v=dQw4w9WgXcQ")).toBe(false);
+    expect(isYouTubeUrl("https://youtube.com/playlist?list=dQw4w9WgXcQ")).toBe(false);
     expect(isYouTubeUrl("http://example.com/video.mp4")).toBe(false);
   });
 
@@ -284,7 +290,7 @@ describe("media registry", () => {
     });
 
     try {
-      const entry = addMedia("https://youtube.com/watch?v=progresstest");
+      const entry = addMedia("https://youtube.com/watch?v=progress123");
       await downloadYouTube(entry.name);
 
       // downloadYouTube returns after scheduling the poll — still in progress.
@@ -342,7 +348,7 @@ describe("media registry", () => {
         return new Promise(() => {}); // never resolves, just checking it was called
       });
       try {
-        loadVideo("yt", "https://youtube.com/watch?v=abc123");
+        loadVideo("yt", "https://youtube.com/watch?v=dQw4w9WgXcQ");
         expect(resolveMedia("yt")).toBeDefined();
         // downloadYouTube is fire-and-forget, but fetch should have been called
         await new Promise(r => setTimeout(r, 10));
@@ -749,6 +755,30 @@ describe("uploadToServer", () => {
       expect(revokedUrls).toContain(blobUrl);
     } finally {
       URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it("keeps a shared blob URL until the duplicate stops using it", async () => {
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    const blobUrl = "blob:http://localhost:5173/shared-video";
+    const file = new File(["data"], "duplicate.mp4");
+    try {
+      const entry = addMedia(blobUrl, "duplicate", "video", "videos", "/test-assets/texture.webp", file.name);
+      const copy = duplicateVideo(entry)!;
+      expect(copy).toMatchObject({ url: blobUrl, thumbnail: entry.thumbnail, originalFileName: file.name });
+      setDurationByUrl(blobUrl, 4);
+      expect([entry.duration, copy.duration]).toEqual([4, 4]);
+
+      const upload = uploadToServer(entry.name, file);
+      MockXHR.instance!.simulateLoad(200, JSON.stringify({ url: "http://localhost:3456/videos/duplicate.mp4", ready: true }));
+      await upload;
+      expect(copy.url).toBe(blobUrl);
+      expect(revoke).not.toHaveBeenCalledWith(blobUrl);
+
+      removeMedia(copy.name);
+      expect(revoke).toHaveBeenCalledWith(blobUrl);
+    } finally {
+      revoke.mockRestore();
     }
   });
 

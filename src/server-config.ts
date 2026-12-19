@@ -14,6 +14,7 @@
 
 import { resolveLocalTexture } from "./local-texture-folders";
 import { resolveManagedMedia } from "./desktop-media";
+import { resolveTabMedia } from "./tab-media-store";
 
 export type ServerStatus = "unknown" | "checking" | "ok" | "error";
 
@@ -53,12 +54,14 @@ function isDev(): boolean {
   }
 }
 
-export function getServerUrl(): string | null {
+export function getConfiguredServerUrl(): string | null {
   let raw: string | null = null;
   try { raw = localStorage.getItem(STORAGE_KEY); } catch { /* SSR or denied */ }
-  if (raw && raw.length > 0) return raw;
-  if (isDev()) return DEFAULT_DEV_URL;
-  return null;
+  return raw || null;
+}
+
+export function getServerUrl(): string | null {
+  return getConfiguredServerUrl() ?? (isDev() ? DEFAULT_DEV_URL : null);
 }
 
 export function setServerUrl(url: string | null): void {
@@ -186,6 +189,8 @@ export function resolveUrl(pathOrUrl: string): string {
   if (!pathOrUrl) return pathOrUrl;
   if (pathOrUrl.startsWith("local-texture:")) return resolveLocalTexture(pathOrUrl);
   if (pathOrUrl.startsWith("local-media:")) return resolveManagedMedia(pathOrUrl);
+  if (pathOrUrl.startsWith("tab-media:")) return resolveTabMedia(pathOrUrl);
+  if (pathOrUrl.startsWith("/__nodesdevil/youtube/")) return pathOrUrl;
   // Bundled textures are served by the app, even when a media server is configured.
   if (pathOrUrl.startsWith("/textures/")) return pathOrUrl;
   // Has a scheme? (rfc3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":")

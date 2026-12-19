@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
-import { entryRenderKey, reconcileGrid, setupMediaLoader } from "./media-loader";
+import { entryRenderKey, loadExampleMedia, reconcileGrid, setupMediaLoader } from "./media-loader";
 import { clearAll, getAllEntries, initRegistry, setOnChange, type MediaEntry } from "./media-registry";
+import { decodeUrlState, encodeUrlState } from "./url-state";
+import { queryNeeded } from "./source-query";
+import { video } from "./video-pattern";
+import { videoDuration } from "./node-video";
 
 const base = (o: Partial<MediaEntry> = {}): MediaEntry =>
   ({ id: "1", name: "clip", url: "http://x/c.mp4", type: "video", ...o });
@@ -9,6 +13,44 @@ const e = (id: string, name: string, o: Partial<MediaEntry> = {}): MediaEntry =>
   ({ id, name, url: `http://x/${name}.mp4`, type: "video", ...o });
 
 describe("media add bar", () => {
+  it.each(["text/plain", "text/uri-list", "insertFromPaste"])("imports YouTube from %s", async (pasteType) => {
+    const url = "https://youtu.be/dQw4w9WgXcQ?si=share";
+    const request = vi.spyOn(window, "fetch").mockImplementation(async (resource) => {
+      if (String(resource).includes("/download?")) {
+        return Response.json({ url: "/test-assets/red.mp4", ready: true });
+      }
+      return Response.json([]);
+    });
+    const videos = document.createElement("div");
+    try {
+      initRegistry([]);
+      setupMediaLoader(videos, false);
+      const input = videos.querySelector<HTMLInputElement>("input[type=search]")!;
+      if (pasteType === "insertFromPaste") {
+        input.value = url;
+        input.dispatchEvent(new InputEvent("input", { inputType: "insertFromPaste", bubbles: true }));
+      } else {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData(pasteType, url);
+        const paste = new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true });
+        input.dispatchEvent(paste);
+        expect(paste.defaultPrevented).toBe(true);
+      }
+      expect(input.value).toBe("");
+      expect(getAllEntries("videos")[0]).toMatchObject({ type: "video", downloading: true });
+      await vi.waitFor(() => expect(getAllEntries("videos")[0]).toMatchObject({
+        url: "/test-assets/red.mp4", originalUrl: url, downloading: false,
+      }));
+      expect(request).toHaveBeenCalledWith(
+        expect.stringContaining(encodeURIComponent("https://www.youtube.com/watch?v=dQw4w9WgXcQ")),
+      );
+    } finally {
+      request.mockRestore();
+      setOnChange(null);
+      clearAll();
+    }
+  });
+
   it("opens each file picker with an empty field and filters the current tab by source as you type", () => {
     const defaults = vi.spyOn(window, "fetch").mockResolvedValue(new Response("[]"));
     const video = e("1", "renamed", { originalUrl: "https://youtu.be/source123", thumbnail: "/test-assets/texture.webp" });
@@ -63,6 +105,136 @@ describe("media add bar", () => {
       clearAll();
     }
   });
+});
+
+it("moves default PNGs to the Picodevil texture pack and preserves existing media IDs", async () => {
+  const png = "/test-assets/sprite1.png";
+  const video = "/test-assets/red.mp4";
+  const thumbnail = "/test-assets/texture.webp";
+  const defaults = vi.spyOn(window, "fetch").mockResolvedValue(Response.json([
+    { name: "sprite", url: png, type: "image", thumbnail },
+    { name: "another", url: "/test-assets/sprite2.png?rev=1", thumbnail },
+    { name: "clip", url: video, type: "video", thumbnail },
+  ]));
+  const videos = document.createElement("div");
+  const textures = document.createElement("div");
+  const labels = (tab: HTMLElement) => Array.from(
+    tab.querySelectorAll(".thumb-label"), label => label.textContent,
+  );
+  try {
+    initRegistry([
+      e("original-id", "renamed", { url: png, type: "image", thumbnail }),
+      e("user-id", "custom", { url: "/test-assets/blue.png", type: "image", thumbnail }),
+    ]);
+    setupMediaLoader(videos, false, textures);
+    const packs = textures.querySelector("select")!;
+    await expect.poll(() => packs.querySelector('option[value="picodevil"]')?.textContent).toBe("Picodevil");
+    expect(getAllEntries("textures")).toMatchObject([{ id: "original-id", name: "renamed", url: png }]);
+    expect(labels(videos)).toEqual(["custom"]);
+
+    packs.value = "picodevil";
+    packs.dispatchEvent(new Event("change"));
+    expect(labels(textures)).toEqual(["sprite", "another"]);
+
+    const loadDefaults = Array.from(videos.querySelectorAll("button")).find(button => button.textContent === "Defaults")!;
+    loadDefaults.click();
+    expect(labels(videos)).toEqual(["custom", "clip"]);
+    await loadExampleMedia(["another"]);
+    expect(getAllEntries("textures").map(entry => entry.name)).toEqual(["renamed", "another"]);
+  } finally {
+    setOnChange(null);
+    clearAll();
+    defaults.mockRestore();
+  }
+});
+
+it("previews, duplicates and independently resets a trimmed video", async () => {
+  const defaults = vi.spyOn(window, "fetch").mockResolvedValue(new Response("[]"));
+  const modeKey = "picodevil-videos-view";
+  const oldMode = localStorage.getItem(modeKey);
+  const tab = document.body.appendChild(document.createElement("div"));
+  const url = new URL("/test-assets/HCP-4P0eoOo.mp4", location.href).href;
+  const clip = e("trim-test", "trimmed-clip", { url, thumbnail: "/test-assets/texture.webp" });
+  const edit = (name = clip.name) => {
+    tab.querySelector<HTMLButtonElement>(`.vid-btn-trim[aria-label="Trim ${name}"]`)!.click();
+    return document.querySelector<HTMLDialogElement>(".vid-trim-dialog[open]")!;
+  };
+  const seekedTo = (preview: HTMLVideoElement, fraction: number) => expect.poll(() =>
+    !preview.seeking && Math.abs(preview.currentTime - preview.duration * fraction) < 0.01, { timeout: 5000 }).toBe(true);
+  const waitForHandle = (dialog: HTMLDialogElement, boundary: string) => expect.poll(() =>
+    dialog.querySelector(`[data-boundary="${boundary}"]`)?.getAttribute("aria-valuenow"), { timeout: 5000 });
+  const filmstrip = (dialog: HTMLDialogElement) => Array.from(dialog.querySelectorAll<HTMLCanvasElement>(".vid-trim-filmstrip canvas"))
+    .filter(canvas => canvas.width > 0);
+  const click = (dialog: HTMLDialogElement, label: string) =>
+    Array.from(dialog.querySelectorAll("button")).find(button => button.textContent === label)!.click();
+
+  try {
+    initRegistry([clip]);
+    localStorage.setItem(modeKey, "edit");
+    setupMediaLoader(tab);
+    expect(tab.querySelector(".vid-btn-trim .ph-axe")).not.toBeNull();
+    const dialog = edit();
+    const preview = dialog.querySelector("video")!;
+    await waitForHandle(dialog, "begin").toBe("0");
+    const trackWidth = dialog.querySelector(".nd-trim-track")!.getBoundingClientRect().width;
+    const drag = (boundary: string, delta: number) => {
+      const handle = dialog.querySelector(`[data-boundary="${boundary}"]`)!;
+      handle.dispatchEvent(new PointerEvent("pointerdown", { button: 0, isPrimary: true, clientX: 0 }));
+      document.dispatchEvent(new PointerEvent("pointermove", { clientX: trackWidth * delta }));
+    };
+    const release = (delta: number) => document.dispatchEvent(new PointerEvent("pointerup", { clientX: trackWidth * delta }));
+    drag("begin", 0.25);
+    await seekedTo(preview, 0.25);
+    release(0.25);
+    drag("end", -0.25);
+    await seekedTo(preview, 0.75);
+    release(-0.25);
+    await expect.poll(() => filmstrip(dialog).length, { timeout: 8000 }).toBe(6);
+    const filmstripFrames = filmstrip(dialog).map(canvas => canvas.toDataURL());
+    expect(new Set(filmstripFrames).size).toBeGreaterThan(1);
+    expect(getAllEntries()[0].trim).toBeUndefined();
+    click(dialog, "Apply");
+
+    const entry = getAllEntries()[0];
+    expect(entry).toMatchObject({ url, trim: { begin: 0.25, end: 0.75 } });
+    expect(decodeUrlState(encodeUrlState("", [entry]))?.media[0].trim).toEqual(entry.trim);
+    expect(videoDuration(entry.name)).toBeCloseTo(entry.duration! * 0.5);
+    const durations = new Map([[url, entry.duration!]]);
+    const { needed } = queryNeeded([video(entry.name)], 0, 0.5, durations, () => url);
+    expect(needed[0].expectedTime).toBeCloseTo(entry.duration! * 0.25);
+
+    await expect.poll(() => dialog.isConnected).toBe(false);
+    const reopened = edit();
+    await waitForHandle(reopened, "begin").toBe("25");
+    await expect.poll(() => filmstrip(reopened).length, { timeout: 8000 }).toBe(6);
+    expect(filmstrip(reopened).every((canvas, index) => canvas.toDataURL() === filmstripFrames[index])).toBe(true);
+    click(reopened, "Reset");
+    click(reopened, "Cancel");
+    expect(entry.trim).toEqual({ begin: 0.25, end: 0.75 });
+    await expect.poll(() => reopened.isConnected).toBe(false);
+    tab.querySelector<HTMLButtonElement>(".vid-btn-duplicate")!.click();
+    const [, copy] = getAllEntries();
+    expect(copy).toMatchObject({ name: `${clip.name}-copy`, url, trim: entry.trim });
+    expect(copy.id).not.toBe(entry.id);
+    expect(tab.querySelectorAll(".vid-row[data-entry-id]")).toHaveLength(2);
+    expect(decodeUrlState(encodeUrlState("", [entry, copy]))?.media.map(media => media.name)).toEqual([entry.name, copy.name]);
+
+    const reset = edit(copy.name);
+    await waitForHandle(reset, "end").toBe("75");
+    click(reset, "Reset");
+    click(reset, "Apply");
+    expect(copy.trim).toBeUndefined();
+    expect(entry.trim).toEqual({ begin: 0.25, end: 0.75 });
+    expect(copy.url).toBe(entry.url);
+  } finally {
+    document.querySelector<HTMLDialogElement>(".vid-trim-dialog[open]")?.close();
+    tab.remove();
+    if (oldMode === null) localStorage.removeItem(modeKey);
+    else localStorage.setItem(modeKey, oldMode);
+    setOnChange(null);
+    clearAll();
+    defaults.mockRestore();
+  }
 });
 
 describe("reconcileGrid", () => {

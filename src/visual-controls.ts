@@ -9,7 +9,7 @@ import { reify, Pattern, Hap, register } from "@strudel/core";
 import { createMixParam, samplePerEvent } from "./create-mix-param";
 import "./effects-controls"; // registers alpha, opacity, pixelate, grey, huerot, contrast, brightness, tint
 import "./pattern-extensions"; // registers addOn on Pattern.prototype
-import { resolveMedia } from "./media-registry";
+import { mediaPlaybackDuration, resolveMedia } from "./media-registry";
 import { resolveValue } from "./resolve-pattern-value";
 import { getRuntimeCps } from "./config";
 import { warn } from "./warnings";
@@ -558,8 +558,7 @@ PatternProto.fit = function (...args: any[]) {
       const v = hap.value;
       const src = v.src;
       if (!src) return hap;
-      const entry = resolveMedia(src);
-      const dur = entry?.duration;
+      const dur = mediaPlaybackDuration(resolveMedia(src));
       if (!dur) return hap;
       const cps = getRuntimeCps();
       // createMixParam preserves source whole, so hap.whole is never clipped
@@ -605,8 +604,7 @@ PatternProto.loopAt = function (n: any) {
       const v = hap.value;
       const src = v.src;
       if (!src) return hap;
-      const entry = resolveMedia(src);
-      const dur = entry?.duration;
+      const dur = mediaPlaybackDuration(resolveMedia(src));
       if (!dur) return hap;
       const cps = getRuntimeCps();
       const beginFrac = v.begin ?? 0;

@@ -50,6 +50,30 @@ const liveControlGraph = fc.tuple(
   return [{ code: `nodeGraph(${code})` }];
 });
 
+const transformGraph = fc.tuple(
+  fc.array(fc.integer({ min: 0, max: 8 }), { minLength: 2, maxLength: 5 }),
+  fc.integer({ min: -4, max: 4 }),
+  fc.integer({ min: -8, max: 8 }),
+  fc.boolean(),
+).map(([positions, turns, scale, overrideX]) => {
+  const graph = {
+    nodes: [
+      { id: "positionX", kind: "numberPattern", data: { pattern: positions.map(value => value / 8).join(" ") } },
+      { id: "source", kind: "testCard", data: {} },
+      { id: "transform", kind: "transform", data: { rotateZ: turns / 8, scale: scale / 4, ...(overrideX ? { scaleX: 0.5 } : {}) } },
+      { id: "output", kind: "output", data: {} },
+    ].map(node => ({ ...node, x: 0, y: 0 })),
+    edges: [
+      { from: "positionX", to: "transform", input: "positionX" },
+      { from: "source", to: "transform", input: "image" },
+      { from: "transform", to: "output", input: "image" },
+    ],
+    variables: [],
+  };
+  const code = JSON.stringify(graph).replaceAll('"', "'");
+  return [{ code: `nodeGraph(${code})` }];
+});
+
 /** A test sequence: one or more code snippets to eval in order on the same page. */
 const evalSequence: fc.Arbitrary<GeneratedExpr[]> = fc.oneof(
   // Single eval (most common, shrinks simplest)
@@ -64,6 +88,7 @@ const evalSequence: fc.Arbitrary<GeneratedExpr[]> = fc.oneof(
   // Mixed-case identifiers — exercises case normalisation
   { weight: 2, arbitrary: topExprMixedCase.map(e => [e]) },
   { weight: 3, arbitrary: liveControlGraph },
+  { weight: 2, arbitrary: transformGraph },
 );
 
 const args = process.argv.slice(2);

@@ -1,4 +1,5 @@
 import { bindNumberDrag } from "./node-number-input";
+import { desktopCore } from "./desktop-media";
 import { phosphorIcon } from "./icons";
 import { isRenderable, type ValueType } from "./node-graph";
 import type { PreviewTarget } from "./node-runtime";
@@ -73,6 +74,11 @@ function copyFrame(source: HTMLCanvasElement, target: HTMLCanvasElement) {
   if (!ctx) return;
   ctx.globalCompositeOperation = "copy";
   ctx.drawImage(source, 0, 0, width, height);
+}
+
+function focusOutput(output: Window) {
+  output.focus();
+  void desktopCore?.invoke("focus_output").catch(error => console.warn("Could not focus the output window:", error));
 }
 
 function createGrid(doc: Document): HTMLDivElement {
@@ -252,7 +258,11 @@ export class NodeProjection {
   }
 
   open() {
-    if (this.outputWindow) { this.outputWindow.focus(); return; }
+    const existing = this.outputWindow;
+    if (existing) {
+      focusOutput(existing);
+      return;
+    }
     const output = window.open("", "_blank", "popup,width=960,height=540");
     if (!output) {
       this.setExpanded(true);
@@ -298,6 +308,7 @@ export class NodeProjection {
     });
     this.layout();
     this.changed();
+    focusOutput(output);
   }
 
   presentOutput(source: HTMLCanvasElement) {

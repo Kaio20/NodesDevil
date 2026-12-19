@@ -1,5 +1,6 @@
 import { computeExpectedTime } from "./video-playback";
 import { BACKWARD_PENALTY } from "./config";
+import { trimmedDuration, type VideoTrim } from "./video-trim";
 
 /**
  * Compute expected video currentTime from an event's properties, using
@@ -12,15 +13,17 @@ export function computeExpectedFromEvent(
   cps: number,
   cachedDuration: number | undefined,
 ): number | null {
-  const dur = cachedDuration;
-  if (dur == null || dur <= 0) return null;
+  if (cachedDuration == null || cachedDuration <= 0) return null;
+  const trim: VideoTrim | undefined = ev._mediaTrim;
+  const dur = trimmedDuration(cachedDuration, trim);
+  const origin = trim ? trim.begin * cachedDuration : 0;
 
   const speed = ev.speed != null ? Number(ev.speed) : 1;
   const loopStart = (ev.begin ?? 0) * dur;
   const loopEnd = (ev.end ?? 1) * dur;
   const syncOffset = ev.sync != null && ev.sync !== true ? Number(ev.sync) * dur : 0;
 
-  return computeExpectedTime({
+  return origin + computeExpectedTime({
     currentCycle, eventBegin, cps: cps || 0.5,
     speed, loopStart, loopEnd, duration: dur, syncOffset,
     elapsedSec: ev.sync == null && ev.rolling == null ? ev._playlistElapsed : undefined,

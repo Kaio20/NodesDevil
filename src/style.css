@@ -872,6 +872,7 @@ body {
 
 .vid-name {
   width: 140px;
+  min-width: 0;
   background: transparent;
   color: var(--fg);
   border: 1px solid transparent;
@@ -940,7 +941,7 @@ body {
   padding: 0 2px;
 }
 
-.vid-btn-delete {
+.vid-btn-delete, .vid-btn-trim, .vid-btn-duplicate {
   background: none;
   border: none;
   color: var(--fg-dimmer);
@@ -953,6 +954,81 @@ body {
 .vid-btn-delete:hover {
   color: #f66;
 }
+
+.vid-btn-trim:not(:disabled):hover, .vid-btn-trim.is-trimmed { color: var(--accent); }
+.vid-btn-duplicate:not(:disabled):hover { color: var(--fg-bright); }
+.vid-btn-trim:disabled, .vid-btn-duplicate:disabled { opacity: 0.5; cursor: default; }
+
+.vid-trim-dialog {
+  box-sizing: border-box;
+  width: min(760px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 14px;
+  border: 1px solid var(--border-light);
+  border-radius: 6px;
+  background: var(--bg-popover);
+  color: var(--fg);
+  font: 14px var(--font-mono);
+}
+.vid-trim-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+.vid-trim-dialog header, .vid-trim-bounds, .vid-trim-dialog footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vid-trim-dialog h2 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+}
+.vid-trim-dialog header span, .vid-trim-bounds { white-space: nowrap; color: var(--fg-mid); }
+.vid-trim-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-page);
+}
+.vid-trim-stage video { width: 100%; height: min(52vh, 410px); object-fit: contain; }
+.vid-trim-stage [role="status"] { position: absolute; text-align: center; padding: 8px; }
+.vid-trim-dialog .nd-trim-track { height: clamp(44px, 8vw, 64px); }
+.vid-trim-dialog .nd-trim-track::before, .vid-trim-dialog .nd-trim-selection { top: 4px; bottom: 4px; }
+.vid-trim-filmstrip {
+  position: absolute;
+  inset: 4px 0;
+  display: flex;
+  gap: 1px;
+  overflow: hidden;
+  border-radius: 2px;
+  pointer-events: none;
+}
+.vid-trim-filmstrip canvas { flex: 1 1 0; min-width: 0; height: 100%; object-fit: cover; }
+.vid-trim-filmstrip::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to right,
+    rgb(0 0 0 / 58%) 0 var(--nd-trim-start), transparent var(--nd-trim-start) var(--nd-trim-end),
+    rgb(0 0 0 / 58%) var(--nd-trim-end) 100%);
+}
+.vid-trim-dialog .nd-trim-selection {
+  border-block: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  pointer-events: none;
+}
+.vid-trim-dialog .nd-trim-handle::before { width: 6px; background: var(--accent); }
+.vid-trim-dialog .nd-trim-handle:hover::before { background: var(--fg-bright); }
+.vid-trim-bounds { padding: 2px 12px 0; font-size: 12px; }
+.vid-trim-bounds[hidden] { display: none; }
+.vid-trim-dialog footer { margin-top: 12px; }
+.vid-trim-dialog footer button:first-child { margin-right: auto; }
+.vid-trim-dialog footer button:disabled { opacity: 0.5; cursor: default; }
+.vid-trim-apply { border-color: var(--accent); }
 
 .vid-footer {
   display: flex;

@@ -2,9 +2,10 @@ import { Hap, Pattern, TimeSpan, fastcat, pure, reify, silence, slowcat } from "
 import { resolveMedia, resolveMediaId } from "./media-registry";
 import { getVideoBase, resolveUrl } from "./server-config";
 import type { NodeTransport } from "./node-transport";
+import { trimmedDuration, type VideoTrim } from "./video-trim";
 
 type Duration = number | "loading" | "unavailable";
-type Clip = { src: string; url: string; duration?: number; unavailable?: boolean };
+type Clip = { src: string; url: string; duration?: number; trim?: VideoTrim; unavailable?: boolean };
 const probes = new Map<string, Duration>();
 const listeners = new Set<() => void>();
 
@@ -14,16 +15,17 @@ function resolveClip(value: unknown): Clip | undefined {
   if (typeof value !== "string" || !value.trim()) return;
   const name = value.trim();
   const entry = resolveMediaId(name) ?? resolveMedia(name);
-  if (entry) return { src: entry.name, url: resolveUrl(entry.url), duration: entry.duration, unavailable: entry.type !== "video" || entry.unavailable };
+  if (entry) return { src: entry.name, url: resolveUrl(entry.url), duration: entry.duration,
+    trim: entry.trim, unavailable: entry.type !== "video" || entry.unavailable };
   const url = /^(https?:|blob:|data:|\/)/i.test(name) ? resolveUrl(name) : getVideoBase() + name;
   return { src: url, url };
 }
 
 function durationFor(clip: Clip): Duration {
   if (clip.unavailable) return "unavailable";
-  if (clip.duration && Number.isFinite(clip.duration)) return clip.duration;
+  if (clip.duration && Number.isFinite(clip.duration)) return trimmedDuration(clip.duration, clip.trim);
   const known = probes.get(clip.url);
-  if (known !== undefined) return known;
+  if (known !== undefined) return typeof known === "number" ? trimmedDuration(known, clip.trim) : known;
   if (!clip.url || typeof document === "undefined") return "unavailable";
   probes.set(clip.url, "loading");
   const video = document.createElement("video");

@@ -417,10 +417,13 @@ export const catalog = {
     ],
   },
   stack: {
-    label: "Stack", category: "Layout", inputs: [imageInput], output: "visual",
+    label: "Stack", category: "Layout", inputs: [], output: "visual",
     modes: [
-      { id: "overlay", label: "Overlay", reference: ["stack"], inputs: [{ ...imageInput, id: "second", label: "Overlay" }] },
-      { id: "repeat", label: "Repeat", reference: ["stackN"], inputs: [number("value", "Copies", 4, 1)] },
+      { id: "overlay", label: "Overlay", reference: ["stack"], inputs: [
+        { ...imageInput, id: "second", label: "Overlay" },
+        { ...imageInput, label: "Background" },
+      ] },
+      { id: "repeat", label: "Repeat", reference: ["stackN"], inputs: [imageInput, number("value", "Copies", 4, 1)] },
     ],
   },
   index: {
@@ -451,6 +454,17 @@ export const catalog = {
   scroll: { label: "Scroll", reference: ["scroll", "scrollx", "scrolly"], category: "Layout", inputs: [imageInput, ...axes(0, 0)], output: "visual" },
   scale: { label: "Scale", reference: ["scale", "scaleX", "scaleY"], help: "Scale the image by the Uniform factor. X and Y override that factor for their respective axes.", category: "Layout", inputs: [imageInput, number("value", "Uniform", 1), axis("x", "X"), axis("y", "Y")], output: "visual" },
   rotate: { label: "Rotate", reference: ["rotateZ", "rotateX", "rotateY", "rotate"], help: "Rotate the image in turns. Z rotates in the image plane, and X and Y tilt the image.", category: "Layout", inputs: [imageInput, axis("x", "X"), axis("y", "Y"), number("value", "Z", 0)], output: "visual" },
+  transform: {
+    label: "Transform", category: "Layout", output: "visual",
+    reference: ["x", "y", "rotateZ", "rotateX", "rotateY", "scale", "scaleX", "scaleY"],
+    help: "Set position, rotation, and scale together. Position 0.5 centers an axis. Rotation is measured in turns. Scale X and Y override Scale Uniform on their respective axes.",
+    inputs: [
+      imageInput,
+      number("positionX", "Position X", 0.5), number("positionY", "Position Y", 0.5),
+      axis("rotateX", "Rotate X"), axis("rotateY", "Rotate Y"), number("rotateZ", "Rotate Z", 0),
+      number("scale", "Scale Uniform", 1), axis("scaleX", "Scale X"), axis("scaleY", "Scale Y"),
+    ],
+  },
   fit: effect("Image Fit", "objectfit", modeInput(fitModes)),
   crop: { label: "Crop", reference: ["crop", "cropx", "cropy", "cropw", "croph", "cropwh"], category: "Image",
     inputs: [imageInput, ...axes(0.5, 0.5), number("width", "Width", 1), number("height", "Height", 1)], output: "visual" },
@@ -515,7 +529,7 @@ export const catalog = {
   },
   variable: {
     label: "Variable", aliases: ["Get Variable", "Set Variable"], category: "Variables", inputs: [], outputLabel: "Get Value",
-    help: "Edit an unwired Set Value to change the variable's shared default. A connected Set Value takes priority. Use Get Variables to read the value.",
+    help: "Connect Get Value to use the variable directly. Edit an unwired Set Value to change the shared default. A connected Set Value takes priority.",
   },
   createVariable: {
     label: "Create Variable", category: "Variables", inputs: [],
@@ -719,7 +733,7 @@ export function migrateTempo(graph: Graph): Graph {
     nodes: graph.nodes.filter(node => node.kind !== "tempo") };
 }
 
-const addTypes: readonly ValueType[] = ["number", "color", "visual", "textLayer"];
+export const addOperandTypes: readonly ValueType[] = ["number", "color", "visual", "textLayer"];
 
 export function expressionInputType(graph: Graph, node: GraphNode, input: string, seen?: Set<string>): ValueType | undefined {
   const edge = graph.edges.find(item => item.to === node.id && item.input === input);
@@ -749,7 +763,7 @@ export function expressionOutputType(graph: Graph, node: GraphNode, seen = new S
 
 export function outputType(graph: Graph, node: GraphNode, output?: string, seen?: Set<string>): ValueType | undefined {
   if (output !== undefined) return definition(node.kind).extraOutputs?.find(socket => socket.id === output)?.type;
-  if (node.kind === "variable") return node.data.mode === "set" ? undefined : variableFor(graph, node)?.type;
+  if (node.kind === "variable") return variableFor(graph, node)?.type;
   if (node.kind === "createVariable") return valueTypes.find(type => type === node.data.type) ?? "number";
   if (node.kind === "expression") return expressionOutputType(graph, node, seen);
   if (node.kind === "mixAB") return lerpType(graph, node, seen);
@@ -796,7 +810,7 @@ export function inputsFor(graph: Graph, node: GraphNode, includeInactive = false
         if (socket.id === "mix") return socket;
         const other = expressionInputType(graph, node, socket.id === "a" ? "b" : "a");
         return { ...(type === "visual" ? { ...imageInput, id: socket.id, label: socket.label } : socket),
-          acceptedTypes: includeInactive || !other ? addTypes : undefined };
+          acceptedTypes: includeInactive || !other ? addOperandTypes : undefined };
       });
     }
     if (node.kind === "video") return Array.from({ length: listInputCount(node) }, (_, index) =>
@@ -833,7 +847,7 @@ export function inputsFor(graph: Graph, node: GraphNode, includeInactive = false
       return includeInactive ? [solidColorInput, ...colors, legacyColorPatternInput] : colors;
     }
     if (node.kind === "expression" && modeFor(node)?.id === "add" && !includeInactive) {
-      return (modeFor(node)?.inputs ?? []).map(socket => ({ ...socket, acceptedTypes: addTypes }));
+      return (modeFor(node)?.inputs ?? []).map(socket => ({ ...socket, acceptedTypes: addOperandTypes }));
     }
     if (node.kind === "colorRamp") {
       const stops = rampStops(node).map(({ id }, index): Socket => ({

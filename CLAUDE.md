@@ -300,7 +300,7 @@ The Videos sidebar row renders these as a labelled percentage — `downloading: 
 
 ## Running & testing
 
-Windows Desktop builds use `src-tauri/` and `scripts/desktop.mjs`. `npm run build:preview` embeds the Vite output and creates a standalone Windows EXE. `npm run build:release` creates a separate local release candidate. `npm run release:publish` uploads the built file after checking the version commit and checksum. The install and release commands are covered in `GUIDE.md`.
+Desktop builds use `src-tauri/` and `scripts/desktop.mjs`. `npm run build:preview` embeds the Vite output and creates a Windows EXE or a universal macOS DMG on the current platform. `npm run build:release` creates a separate local release candidate. `npm run release:publish` uploads both packages after checking their version commits and checksums. The install and release commands are covered in `GUIDE.md`.
 
 Managed media uses `local-media:` IDs resolved by `src/desktop-media.ts`. The Rust media library copies files in bounded chunks and uses a background FFmpeg job for seek-friendly cache files. `npm run test:desktop -- <exe>` exercises the packaged app through WebView2 with a temporary media directory.
 
@@ -422,6 +422,8 @@ Key things to look for:
 - **Rate-set overhead**: `RendererImpl::SetPlaybackRate` count / frame count >> active tile count → calling setPlaybackRate on elements that haven't changed speed.
 
 ## Documentation
+
+**Layout → Transform** combines the position, rotation, and scale controls in one node. See [Transforming images in the node graph](GUIDE.md#transforming-images-in-the-node-graph) and [the node runtime](src/node-runtime.ts).
 
 The node graph has **Float Memory** with a **Reset** port and **Keyboard Button** under Signals, and **Crossfade** and **Remap Range** under Expressions. See [Live controls in the node graph](GUIDE.md#live-controls-in-the-node-graph) and [the live control state](src/node-live-controls.ts).
 

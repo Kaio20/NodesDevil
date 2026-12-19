@@ -6,7 +6,7 @@ import type { MediaEntry } from "./media-registry";
  * device-specific) and live in localStorage instead.
  */
 export type UrlMediaEntry = Pick<MediaEntry, "id" | "name" | "url" | "type"> &
-  Partial<Pick<MediaEntry, "duration" | "streamKind" | "deviceId" | "thumbnail" | "collection" | "originalUrl" | "originalFileName">>;
+  Partial<Pick<MediaEntry, "duration" | "trim" | "streamKind" | "deviceId" | "thumbnail" | "collection" | "originalUrl" | "originalFileName">>;
 
 export type FftConfig = { bins: number; smooth: number; cutoff: number; scale: number };
 type UrlState = { v: number; code: string; media: UrlMediaEntry[]; fft?: FftConfig };
@@ -32,7 +32,7 @@ function fromBase64url(str: string): string {
 
 const PREFIX = "v1,";
 
-function stripEntry(e: MediaEntry): UrlMediaEntry {
+export function persistableMediaEntry(e: MediaEntry): UrlMediaEntry {
   return {
     id: e.id,
     name: e.name,
@@ -42,6 +42,7 @@ function stripEntry(e: MediaEntry): UrlMediaEntry {
     ...(e.originalFileName ? { originalFileName: e.originalFileName } : {}),
     ...(e.collection ? { collection: e.collection } : {}),
     ...(e.duration != null ? { duration: e.duration } : {}),
+    ...(e.trim ? { trim: e.trim } : {}),
     ...(e.streamKind != null ? { streamKind: e.streamKind } : {}),
     ...(e.deviceId != null ? { deviceId: e.deviceId } : {}),
     // Carry remote thumbnail URLs (e.g. a CDN /thumbs/x.jpg, ~55 chars) so they travel
@@ -71,7 +72,7 @@ export function encodeUrlState(code: string, media: MediaEntry[], fft?: FftConfi
 
 /** Blob URLs refer to the current page's files only. */
 export function persistableMedia(media: MediaEntry[]): UrlMediaEntry[] {
-  return media.filter(entry => !entry.url.startsWith("blob:")).map(stripEntry);
+  return media.filter(entry => !entry.url.startsWith("blob:")).map(persistableMediaEntry);
 }
 
 /**

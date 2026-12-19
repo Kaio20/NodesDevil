@@ -160,6 +160,27 @@ it("lists Playback, Layout, and Signals alphabetically in Add Node and the Refer
   }
 });
 
+it("adds Transform alongside Position, Rotate, and Scale under Layout", async () => {
+  const editor = mountEditor({ nodes: [], edges: [], variables: [] });
+  try {
+    await page.getByRole("button", { name: "Add Node" }).click();
+    await page.getByRole("button", { name: "Layout", exact: true }).click();
+    const layout = page.getByRole("region", { name: "Layout" });
+    for (const name of ["Position", "Rotate", "Scale"]) {
+      await expect.element(layout.getByRole("button", { name, exact: true })).toBeVisible();
+    }
+    await layout.getByRole("button", { name: "Transform", exact: true }).click();
+    expect(editor.graph.nodes).toMatchObject([{ kind: "transform" }]);
+    await expect.element(page.getByRole("spinbutton", { name: "Position X", exact: true })).toHaveValue(0.5);
+    await expect.element(page.getByRole("spinbutton", { name: "Scale X", exact: true })).toHaveAttribute("placeholder", "Uniform");
+    const rotation = page.getByRole("spinbutton", { name: "Rotate Z", exact: true });
+    await rotation.fill("0.25");
+    expect(editor.graph.nodes[0].data.rotateZ).toBe(0.25);
+  } finally {
+    editor.host.remove();
+  }
+});
+
 it("finds Crossfade and Remap Range under Expressions", async () => {
   const source = makeNode("constant", 300, 100, { mode: "number", value: 0.5 });
   const editor = mountEditor({ nodes: [source], edges: [], variables: [] });
@@ -180,7 +201,12 @@ it("finds Crossfade and Remap Range under Expressions", async () => {
     await expect.element(menuButton("Crossfade")).toBeVisible();
     await search.fill("A/B Lerp");
     await menuButton("Crossfade").click();
-    expect(editor.graph.nodes.at(-1)?.kind).toBe("mixAB");
+    const crossfade = editor.graph.nodes.at(-1)!;
+    expect(crossfade.kind).toBe("mixAB");
+    const crossfadeCard = host.querySelector(`[data-node-id="${crossfade.id}"]`)!;
+    expect(crossfadeCard.querySelector('.nd-port[data-input="a"]')?.hasAttribute("data-type")).toBe(false);
+    expect(crossfadeCard.querySelector('.nd-port[data-input=""]')?.hasAttribute("data-type")).toBe(false);
+    expect(crossfadeCard.querySelector('.nd-port[data-input="mix"]')?.getAttribute("data-type")).toBe("number");
 
     host.querySelector<HTMLButtonElement>(`[data-port="${source.id}"][data-input=""]`)!.focus();
     await userEvent.keyboard("{Enter}");
@@ -205,6 +231,53 @@ it("adds the Rounding node from Expressions", async () => {
     await expect.element(page.getByRole("spinbutton", { name: "Value" })).toHaveValue(0);
   } finally {
     editor.host.remove();
+  }
+});
+
+it("shows the operand types of Expressions in the menu and on the graph", async () => {
+  const add = makeNode("expression", 40, 100, { mode: "add" });
+  const multiply = makeNode("expression", 280, 100, { mode: "multiply" });
+  const imageAdd = makeNode("expression", 280, 300, { mode: "add" });
+  const source = makeNode("texture", 40, 300);
+  const conversion = makeNode("convert", 510, 100);
+  const { host } = mountEditor({
+    nodes: [add, multiply, imageAdd, source, conversion],
+    edges: [{ from: source.id, to: imageAdd.id, input: "a" }],
+    variables: [],
+  });
+  const node = (id: string) => host.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!;
+  const port = (id: string, input: string) => node(id).querySelector<HTMLElement>(`.nd-port[data-input="${input}"]`)!;
+  try {
+    expect(port(multiply.id, "a").dataset.type).toBe("number");
+    expect(port(multiply.id, "").dataset.type).toBe("number");
+    expect(port(multiply.id, "a").dataset.tooltip).toMatch(/Float.*Image to Float/s);
+    expect(port(add.id, "a").dataset.type).toBeUndefined();
+    expect(port(add.id, "a").dataset.tooltip).toContain("Float, Color, Image, Text");
+    expect(port(imageAdd.id, "a").dataset.type).toBe("visual");
+    const color = (element: Element) => getComputedStyle(element).backgroundColor;
+    const categoryGreen = "rgb(88, 211, 50)";
+    for (const expression of [add, multiply, imageAdd]) {
+      expect(color(node(expression.id).querySelector("header")!)).toBe(categoryGreen);
+    }
+    expect(getComputedStyle(node(conversion.id).querySelector(".nd-cable-handle")!).boxShadow).toContain(categoryGreen);
+    expect(color(port(imageAdd.id, "a"))).toBe(color(port(source.id, "")));
+
+    await page.getByRole("button", { name: "Add Node" }).click();
+    const category = page.getByRole("button", { name: "Expressions", exact: true });
+    expect(color(category.element())).toBe(categoryGreen);
+    await category.click();
+    const results = page.getByRole("region", { name: "Expressions" });
+    expect(color(results.getByRole("heading").element())).toBe(categoryGreen);
+    const addChoice = results.getByRole("button", { name: "Add", exact: true });
+    const multiplyChoice = results.getByRole("button", { name: "Multiply", exact: true });
+    await expect.element(multiplyChoice).toHaveAttribute("data-type", "number");
+    await expect.element(addChoice).not.toHaveAttribute("data-type");
+    expect(getComputedStyle(multiplyChoice.element(), "::before").backgroundColor).toBe(color(port(multiply.id, "a")));
+    expect(getComputedStyle(addChoice.element(), "::before").backgroundColor).toBe("rgb(123, 123, 123)");
+    await multiplyChoice.hover();
+    await expect.element(page.getByRole("tooltip")).toHaveTextContent(/Float.*Image to Float/s);
+  } finally {
+    host.remove();
   }
 });
 
@@ -313,6 +386,7 @@ it("defaults a new Create Variable node to String", async () => {
     await page.getByRole("textbox", { name: "Variable name" }).fill("Caption");
     await page.getByRole("button", { name: "Create", exact: true }).click();
     expect(editor.graph.variables[0]).toMatchObject({ name: "Caption", type: "text" });
+    expect(editor.host.querySelector('[data-kind="variable"] .nd-node-title')?.textContent).toBe("Set Caption");
   } finally {
     editor.host.remove();
   }
@@ -323,14 +397,22 @@ it("keeps unwired Set Value fields in sync and restores the default after unplug
   const wired = makeNode("variable", 290, 40, { mode: "set", variable: "enabled" });
   const manual = makeNode("variable", 40, 190, { mode: "set", variable: "enabled" });
   const combined = makeNode("variable", 290, 190, { variable: "enabled" });
+  const getter = makeNode("variable", 540, 40, { mode: "get", variable: "enabled" });
   const editor = mountEditor({
-    nodes: [source, wired, manual, combined],
+    nodes: [source, wired, manual, combined, getter],
     edges: [{ from: source.id, to: wired.id, input: "value" }],
     variables: [{ id: "enabled", name: "Enabled", type: "boolean" }],
   });
   const field = (id: string) => page.elementLocator(editor.host.querySelector(`[data-node-id="${id}"]`)!)
     .getByRole("checkbox", { name: "Set Value" });
+  const title = (id: string) => editor.host.querySelector(`[data-node-id="${id}"] .nd-node-title`)?.textContent;
   try {
+    expect(title(manual.id)).toBe("Set Enabled");
+    expect(title(getter.id)).toBe("Enabled");
+    for (const setter of [wired, manual]) {
+      const card = page.elementLocator(editor.host.querySelector(`[data-node-id="${setter.id}"]`)!);
+      await expect.element(card.getByRole("button", { name: "Variable Get Value output (boolean)", exact: true })).toBeVisible();
+    }
     await expect.element(field(wired.id)).not.toBeInTheDocument();
     await field(manual.id).click();
     await expect.element(field(combined.id)).toBeChecked();

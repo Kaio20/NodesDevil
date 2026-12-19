@@ -1,5 +1,5 @@
 import { localTextureUrl, readTextureFolders, saveTextureFolder, type LocalTextureFolder } from "./local-texture-folders";
-import { addMedia, getAllEntries, isTexture, type MediaEntry } from "./media-registry";
+import { addMedia, getAllEntries, isTexture, type MediaEntry, type SourceItem } from "./media-registry";
 import { textureFiles } from "./texture-files";
 
 export type CatalogTexture = MediaEntry & { label: string };
@@ -28,6 +28,24 @@ function indexPack(pack: TexturePack) {
   for (const texture of pack.textures) texturesByUrl.set(texture.url, texture);
 }
 packs.forEach(indexPack);
+
+export function addPicodevilTexturePack(items: readonly SourceItem[]) {
+  if (packs.some(pack => pack.id === "picodevil")) return;
+  const seen = new Set<string>();
+  const textures: CatalogTexture[] = [];
+  for (const { url, name, thumbnail } of items) {
+    if (seen.has(url)) continue;
+    seen.add(url);
+    const path = url.split(/[?#]/)[0];
+    const stem = path.slice(path.lastIndexOf("/") + 1, -4);
+    textures.push({ id: url, url, type: "image", name: name || stem, label: name || stem, thumbnail: thumbnail || url });
+  }
+  if (!textures.length) return;
+  const pack = { id: "picodevil", label: "Picodevil", textures };
+  packs.push(pack);
+  indexPack(pack);
+  changes.dispatchEvent(new Event("change"));
+}
 
 function indexFolder(folder: LocalTextureFolder) {
   const textures = folder.files.map(({ path }): CatalogTexture => {

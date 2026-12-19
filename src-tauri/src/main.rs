@@ -2,11 +2,26 @@
 
 mod media;
 mod project;
+mod screen_color;
 #[cfg(windows)]
 mod output;
 
 use std::path::PathBuf;
 use tauri::{Manager, WebviewWindowBuilder};
+
+#[tauri::command]
+fn focus_output(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    if let Some(window) = app.get_webview_window(output::LABEL) {
+        if window.is_minimized().map_err(|error| error.to_string())? {
+            window.unminimize().map_err(|error| error.to_string())?;
+        }
+        window.set_focus().map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+    Ok(())
+}
 
 fn main() {
     tauri::Builder::default()
@@ -52,15 +67,23 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            project::save_project,
-            project::open_project,
+            focus_output,
+            screen_color::pick_screen_color,
+            project::begin_tab_save,
+            project::write_tab_chunk,
+            project::finish_tab_save,
+            project::open_tab_file,
+            project::read_tab_chunk,
+            project::close_tab_file,
             media::media_library,
             media::begin_media_import,
             media::write_media_chunk,
             media::finish_media_import,
+            media::finish_tab_media_import,
             media::cancel_media_import,
             media::prepare_media,
             media::cancel_media_preparation,
+            media::download_youtube,
         ])
         .run(tauri::generate_context!())
         .expect("could not start NodesDevil");

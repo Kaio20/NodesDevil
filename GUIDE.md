@@ -23,9 +23,11 @@ Live effects and compositing use WebGL2. **Open Output** opens the projection wi
 
 ### Desktop release
 
-Run `npm run release:bump -- patch` on Windows from a clean checkout with GitHub CLI access to `origin` and FFmpeg installed. The command bumps the version, builds and tests the Windows EXE locally, pushes the tag to trigger the macOS build in GitHub Actions, and publishes both files together. Use `minor`, `major`, or a specific stable version when needed.
+Run `npm run release:bump -- patch` from a clean checkout to create the version commit and local tag. Use `minor`, `major`, or an exact stable version when needed.
 
-For separate build and publication steps, bump with `npm version`, then run `npm run build:release` and test the EXE under `artifacts/release`. Use `npm run release:publish` to publish that exact Windows build together with the macOS artifact from the same commit. Both assets are verified before the release goes live. If publication is interrupted after a bump, use the separate commands to finish the same version.
+Check out the same version commit on Windows and macOS, then run `npm ci` and `npm run build:release` on each machine. Both builds run locally and write the package and its JSON manifest to `artifacts/release`. On Windows, run `npm run test:desktop -- <path-to-exe>` with FFmpeg installed. On macOS, `npm run test:desktop` verifies and launches the universal release DMG.
+
+Collect both packages and their JSON manifests under `artifacts/release` in the same clean version checkout. With GitHub CLI access to `origin`, run `npm run release:publish` to upload the EXE and DMG together. The publisher checks the commit and checksum of each package before uploading.
 
 If **Run** reports a missing connection, such as “Image needs a connection,” the affected input turns red. A red outline briefly expands around the input, and a rectangular wave spreads from the socket across the graph. Connect a compatible output to that input and run the graph again. With reduced motion enabled, the red highlight appears without the animations.
 
@@ -35,9 +37,22 @@ Press **Q** to line up selected nodes in a row. Press **L** in the graph to arra
 
 Once an Output has an image source, **Run**, previews, and **Export Code** skip any other Output with no attached cables. An Output with a loose cable still requires an image.
 
+## Transforming images in the node graph
+
+Choose **Add Node → Layout → Transform** and connect **Texture → Transform → Output** with **Test Card** selected in Texture. Set **Position X** to `0.65`, **Rotate Z** to `0.125`, and **Scale Uniform** to `0.5`. Press **Run** to place a half-size card right of center and turn it by 45 degrees.
+
+| Input | Behavior |
+|---|---|
+| **Position X / Y** | Set the horizontal and vertical position. Both default to `0.5`, the center of the canvas. |
+| **Rotate X / Y / Z** | Rotate in turns. X and Y tilt the image. Z rotates it in the image plane and defaults to `0`. |
+| **Scale Uniform** | Scale both axes by the same factor. The default is `1`. |
+| **Scale X / Y** | Supply a different scale for either axis. An empty field uses Scale Uniform. |
+
+You can enter a value or connect a Float signal to each control. Try connecting a **Number Pattern** of `0 0.125 0.25` to **Rotate Z** to step through three angles.
+
 ## Variables in the node graph
 
-In **Add Node → Variables**, choose **Create Variable** to place a node on the graph. Enter a name, choose a type, and click **Create** or press **Enter** in the name field. The node switches to the new variable with a **Set Value** input and a **Get Value** output. The variable also appears at the top of **Variables** in the toolbar. Use **Set Variables** and **Get Variables** to add dedicated nodes elsewhere in the graph. Enter a Float, String, Boolean, or Color directly in an unwired **Set Value** field to change the variable's shared default. Each variable can have one connected setter, whose signal takes priority until it is disconnected.
+In **Add Node → Variables**, choose **Create Variable** to place a node on the graph. Enter a name, choose a type, and click **Create** or press **Enter** in the name field. The node switches to the new variable with a **Set Value** input and a **Get Value** output. The variable also appears at the top of **Variables** in the toolbar. Use **Set Variables** to add another node with both ports and connect **Get Value** directly to the next node. Use **Get Variables** to read the variable elsewhere in the graph. Enter a Float, String, Boolean, or Color directly in an unwired **Set Value** field to change the variable's shared default. Each variable can have one connected setter, whose signal takes priority until it is disconnected.
 
 You can also drag from an input into empty space and choose **Variables → Create Variable**. The new node connects immediately through its typed output. If the input already has a cable, the node goes between that cable's source and the input. Confirm with **Create** to register the variable and keep those connections.
 
@@ -1525,9 +1540,11 @@ All videos served by the server are re-encoded as **I-frame-only MP4**, which en
 
 ### YouTube videos
 
-Paste a YouTube URL into the video tab's input bar in the sidebar. The server downloads and transcodes the video in the background. A spinner appears while it's in progress.
+Paste a link to a YouTube video or Short into **Search or paste URL…** in the Videos tab. The import starts in the background and shows its status in the sidebar. Watch links containing a playlist import the selected video.
 
-You can also call the endpoint directly:
+The desktop app and local web development use [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/latest) with FFmpeg and Node.js 22+ or Deno. Install those tools on PATH and restart NodesDevil. The local downloader imports finished videos as MP4 at up to 720p and 512 MB. Desktop clips are stored in the local media library. The Vite development server caches clips under `artifacts/youtube`.
+
+The hosted web app uses the server configured in **Server** settings. You can also call the companion server endpoint directly.
 ```
 GET http://localhost:47426/download?v=YOUTUBE_URL
 ```

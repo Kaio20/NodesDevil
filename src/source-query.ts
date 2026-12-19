@@ -3,6 +3,7 @@ import { getVideoBase, getImageBase } from "./server-config";
 import { eventBeginFromHap } from "./event-begin";
 import { computeExpectedFromEvent } from "./video-pool";
 import { warn } from "./warnings";
+import { resolveMedia } from "./media-registry";
 
 /** A single media source needed for the current frame (or lookahead frame). */
 export interface NeededSource {
@@ -92,7 +93,7 @@ export function queryNeeded(
       }
 
       const hap = events[ei];
-      const ev = hap?.value;
+      let ev = hap?.value;
       if (ev == null) continue;
       // A value with no source here almost always means a transform handed to
       // sometimes/every/inside/… didn't return a pattern, and stack()/cat() wrapped
@@ -106,6 +107,8 @@ export function queryNeeded(
         continue;
       }
 
+      const trim = ev._type === "video" ? resolveMedia(ev.src)?.trim : undefined;
+      if (trim) ev = { ...ev, _mediaTrim: trim };
       const fe: FrameEvent = { screenIndex: si, eventIndex: ei, ev, hap };
       allEvents.push(fe);
 
@@ -183,6 +186,7 @@ function findShareable(
     if (ns.kind !== candidate.kind) continue;
     if (ns.srcUrl !== candidate.srcUrl) continue;
     if (ns.speed !== candidate.speed) continue;
+    if (ns.ev._mediaTrim !== candidate.ev._mediaTrim) continue;
     // Both rolling → share only if same sync phase
     if (ns.expectedTime === null && candidate.expectedTime === null) {
       if (ns.ev.sync === candidate.ev.sync) return ns;

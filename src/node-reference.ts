@@ -23,6 +23,7 @@ Set **Mode** to **Float** and **Value** to \`0.5\`. Connect it to **Opacity → 
     "Both modes compare the current value of each signal. With a pixel field, they compare the inputs at each pixel. For example, **Minimum** of two masks keeps the lower opacity at each pixel.",
   ].join("\n"),
   rounding: "Connect a **Number Pattern** of `1.2 2.5 3.8` to **Value**. The output steps through `1 3 4`. Connect it to **Grid → Columns** to use whole numbers for the column count.",
+  transform: "Connect **Texture → Transform → Output** with **Test Card** selected in Texture. Set **Position X** to `0.65`, **Rotate Z** to `0.125`, and **Scale Uniform** to `0.5`. Press **Run** to place a half-size card right of center and turn it by 45 degrees.",
   convert: `Compatible sockets convert automatically when connected. Add **Conversion** to choose a specific conversion such as **Image Alpha to Float**. Its bandage icon shows the conversion on the graph.
 
 Give **Color** an alpha of \`0.25\` and connect it through **Image Alpha to Float** to **Opacity → Opacity** in **Uniform** mode. The converted mask has opacity \`0.25\` across the canvas.`,
@@ -33,7 +34,7 @@ Give **Color** an alpha of \`0.25\` and connect it through **Image Alpha to Floa
   fontHandwriting: "Connect **Text → Text Style → Font Handwriting → Output**. Choose **Shantell Sans** in **Text Style** and set **Bounce** to `80` to vary the letters' baseline.",
   fontLetterforms: "Connect **Text → Text Style → Font Letterforms → Output**. Choose **Recursive** in **Text Style** and set **Monospace** to `1` to give characters an equal width.",
   fontElements: "Connect **Text → Text Style → Font Elements → Output**. Choose **Handjet** in **Text Style** and try **Element Shape** values `2` and `8` to change the shape of the elements that form each letter.",
-  variable: "Create a Float variable named `fade`. Add a **Set** node for `fade` and connect a Float **Constant** of `0.5` to it. Add a **Get** node for `fade` and wire it to **Opacity → Opacity** in **Uniform** mode to reuse that value without a cable across the graph.",
+  variable: "Create a Float variable named `fade`. Add a **Set** node for `fade` and connect a Float **Constant** of `0.5` to **Set Value**. Connect **Get Value** on the same node to **Opacity → Opacity** in **Uniform** mode. Add a separate **Get** node for `fade` to read the value elsewhere in the graph.",
   createVariable: "Choose **Add Node → Variables → Create Variable**, enter `fade`, choose **Float**, and click **Create**. Enter a default directly in **Set Value** and use **Get Value** to feed **Opacity**. A Float signal connected to **Set Value** takes priority over the shared default.",
   output: "Connect **Color → Output** and press **Run**. For a foreground layer, use a second Output connected to **Text**, then set its **Layer order** to `1` so the text appears in front of the color.",
   junction: "Double-click a cable from **Color** to **Output** to add a junction. Move it to route the cable around other nodes, or drag an extra cable from its output to send the same color to a second input.",

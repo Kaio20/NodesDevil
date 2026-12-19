@@ -14,6 +14,8 @@ Drag a clip from **Videos** into the graph and connect it to **Output**. Drag a 
 
 Use **Examples** to load editable node graphs. For controls such as position, scroll, and scale, X and Y each have a separate input. Use **Open Output** to send the show to a separate window. Move it to the projector and double-click for fullscreen. **Projection** toggles the floating preview of the selected node. Drag its top-left grip to resize the preview or its four corner handles to calibrate the output. **Code** opens the text workspace. **Export Code** translates the current node draft into runnable PicoDevil code for copying or sharing.
 
+In the **NodesDevil** menu, **Save Tab** exports the selected tab as a ZIP with its editable graph and the local images, textures, and videos it uses. **Import Tab** opens an archive or a legacy project `.txt` file in a new tab. External media links still need access to their source.
+
 There's also an optional server, which will let you do things like transcode videos so they can be scrubbed backwards, and allow downloading from YouTube - see [picodevil-server](https://github.com/v21/picodevil-server) for details.
 
 ## If you want to run it locally
@@ -21,6 +23,14 @@ There's also an optional server, which will let you do things like transcode vid
 On Windows, run `.\start-dev.ps1` from the repository folder and choose **1** to build and launch the desktop app or **2** to open the web preview. The web preview is the default and reloads automatically when you save frontend changes.
 
 Use `.\start-dev.ps1 -Mode Desktop` or `.\start-dev.ps1 -Mode Web` to skip the prompt. Add `-NoOpen` to build the desktop app without launching it or to start the web server without opening a browser. `-NoOpen` by itself builds the desktop app.
+
+### YouTube import
+
+Paste a YouTube video link into **Search or paste URL…** in the Videos tab. The import starts immediately and the clip appears in your media library when ready.
+
+For the desktop app and local web development, install the current [yt-dlp release](https://github.com/yt-dlp/yt-dlp/releases/latest), FFmpeg and Node.js 22+ (or Deno) on PATH. You can point NodesDevil at a specific executable with `NODESDEVIL_YTDLP` or `NODESDEVIL_FFMPEG`. The hosted web app uses the configured picodevil media server.
+
+On Windows, the local web server and the desktop preview under `artifacts/preview` also look for `artifacts/tools/yt-dlp.exe` in the repository.
 
 You can also run `npm ci` followed by `npm run dev -- --open` to open the web preview directly.
 
